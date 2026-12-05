@@ -17,10 +17,13 @@ uv run --with pillow --with numpy python -I tools/build_coast_years.py [地形�
 
 年の決め方（よりどころは 記録・写真・推測 の 3 つ。どのマスがどれかは coast.json の steps に数を書き出す）
 1. 下書き：記録や手がかりのある場所は REGIONS の年、ほかの埋立地は元からの陸に近い所ほど古い年（推測）
-2. 写真：埋立地のマスごとに「何枚目の写真まで海だったか」（0〜3）を決める。写真の読み取りと食いちがう数、下書きとのちがい、
-   となりのマスとのちがいを足して、いちばん小さくなるものを選ぶ。下書きと同じ区間ならその年のまま、ちがえば写真の区間の年にする
-3. 史跡のピンのまわりは、その史跡の年までに陸にする（その年より前の、いちばん近い段へ寄せる）
-4. 年ごとに形をととのえる（陸にはさまれた細い水路と小さな水たまりは陸に、数マスの離れた陸は次の年へ）
+2. 写真：埋立地のマスごとに「何枚目の写真まで海だったか」（0〜2）を決める。写真の読み取りと食いちがう数、下書きとのちがい、
+   となりのマスとのちがいを足して、いちばん小さくなるものを選ぶ。下書きと同じ区間ならその年のまま、ちがえば写真の区間の年にする。
+   下書きとちがう区間にする重みは、下書きのよりどころで変える（記録 ＞ 写真 ＞ 推測。記録のある所は写真 1 枚では動かさない）
+3. 昔の写真で海の中にあった小さな陸は、元からの小島にする。数マスだけ年のちがう切れはしは、となりの埋立地の年に合わせる
+4. 史跡のピンのまわりは、その史跡の年までに陸にする（その年より前の、いちばん近い段へ寄せる）
+5. 年ごとに形をととのえる（陸にはさまれた細い水路と小さな水たまりは陸に、数マスの離れた陸は次の年へ）。
+   ただし、色のついた 1974〜78年の写真で水と読めた所は、水路うめで年を早めない
 tools/build_coast.py と置きかえたあとは、ピンを足したり動かしたりしたら作り直し、tools/build_dummy_pins.py も動かす。
 """
 import json, math, os, re, sys, urllib.error, urllib.request
@@ -41,15 +44,22 @@ HMAX = 8.0  # これより高い所は、埋立地の印があっても元から
 NAT, SEA = -32768, 32767  # coast.bin の値：元からの陸／海。ほかは「その年から陸」
 REC, PHOTO, GUESS = "記録", "写真", "推測"
 RAIL_YEAR = 1891  # 九州鉄道 門司〜（今の門司港駅のあたり）開業
+EXT_NOTE = "門司港の岸壁を沖へ出した所（1983〜1989年の工事。1974〜78年の写真では海）"
 # 写真の年（幅のある 2 枚は中ほど）と、k 枚目まで海だった所を陸にする年（写真と写真のあいだの目安）
 PHOTO_AT = (1965, 1976, 2009)
 PHOTO_NAMES = ("1961〜69年", "1974〜78年", "2009年度")
-PHOTO_YEAR = {1: 1971, 2: 1989, 3: 2015}
+PHOTO_YEAR = {1: 1971, 2: 1989}
+NS = 3  # 区間の数：0＝1961〜69年の写真ですでに陸、1＝そのあと 1974〜78年までに陸、2＝そのあと 2009年度までに陸
+# 「2009年度の写真では海、いまは陸」の区間は作らない。当てはまるのは新門司の岸壁の数十マスだけで、写真を見ると
+# どれも岸壁についた船（2009年度は船がいない＝水、いまは船がいる＝水でない）だった（2026-12-05 に確かめた）
 PHOTO_W = (0.7, 1.0, 1.0)  # 写真の重み。白黒の 1961〜69年は、暗い屋根や田を水と読みやすいので軽くする
-PRIOR, PRIOR_REC = 0.3, 0.8  # 下書きとちがう区間にするときの重み（推測の下書き／記録のある下書き）
+PRIOR = {GUESS: 0.3, PHOTO: 0.5, REC: 0.8}  # 下書きとちがう区間にするときの重み（下書きのよりどころごと。記録のある所は写真 1 枚では動かさない）
 LAM = 0.35  # となりのマスと区間がちがうときの重み
 LAKE = 40  # これより小さい水たまり（海とつながらない水）は陸にする（マス）
 BORROW = 10  # 写真が読めなかったマスが、読み取りを借りてくる距離（マス）
+LEND = 0.5  # 借りてきた読み取りの重み（もとの写真の重みに掛ける）。0.4 に下げると、目で確かめた白野江の岸の 13 マスが下書きの年に戻ってしまう
+FRAG = 6  # 同じ年のかたまりがこれより小さければ、となりの埋立地の年に合わせる（マス）
+ISLE = 60  # 昔の写真で海の中にあった陸のかたまりがこれより小さければ、元からの小島とみなす（マス）
 
 _props = open(os.path.join(ROOT, "js", "map", "props.js"), encoding="utf-8").read()
 RAIL = [(float(a), float(b)) for a, b in re.findall(r"\[([\d.]+), ([\d.]+)\]", re.search(r"const RAIL = \[(.*?)\];", _props, re.S).group(1))]  # (lat, lon)
@@ -215,36 +225,36 @@ def shifted(a, dj, di, fill):
     return p[1 + dj:1 + dj + ny, 1 + di:1 + di + nx]
 
 
-def photo_spans(obs, area, k0, strong):
-    """埋立地のマスごとに「何枚目の写真まで海だったか」（0〜3）を決める。
+def photo_spans(obs, area, k0, prior):
+    """埋立地のマスごとに「何枚目の写真まで海だったか」（0〜2）を決める。
 
     obs：3 枚の読み取り（0＝陸・255＝海・128＝わからない）と、いまの写真（4 枚目）
-    area：決めるマス。k0：下書きの年が入る区間。strong：下書きが記録のマス（写真 1 枚では動かさない）
+    area：決めるマス。k0：下書きの年が入る区間。prior：下書きとちがう区間にするときの重み（マスごと）
     """
     now_water = obs[3] == 255  # いまの写真でも水に見える所（池・太陽光パネル・ドック）は、昔の「水」をあてにしない
-    cost = np.zeros((4, ny, nx))
+    cost = np.zeros((NS, ny, nx))
     for p in range(3):
-        # 読めなかったマス（写真が無い・白くとんでいる）は、近く（BORROW マスまで）の読めた埋立地のマスに合わせる。重みは半分
+        # 読めなかったマス（写真が無い・白くとんでいる）は、近く（BORROW マスまで）の読めた埋立地のマスに合わせる。重みは LEND 倍
         dw, dl = dist_from(area & (obs[p] == 255)), dist_from(area & (obs[p] == 0))
         lent = area & (obs[p] == 128) & (np.minimum(dw, dl) <= BORROW)
         is_w = (obs[p] == 255) | (lent & (dw < dl))
         is_l = (obs[p] == 0) | (lent & (dw >= dl))
-        w = PHOTO_W[p] * np.where(lent, 0.5, 1.0)
-        for k in range(4):
+        w = PHOTO_W[p] * np.where(lent, LEND, 1.0)
+        for k in range(NS):
             if p < k:
                 cost[k] += w * is_l  # まだ海のはずなのに、陸に見える
             else:
                 cost[k] += np.where(now_water, 0.0, w) * is_w  # もう陸のはずなのに、水に見える
     data = cost.copy()
-    for k in range(4):
-        cost[k] += np.where(strong, PRIOR_REC, PRIOR) * (k0 != k) + 0.01 * k  # 同じなら早く陸になったほうをとる
+    for k in range(NS):
+        cost[k] += prior * (k0 != k) + 0.01 * k  # 同じなら早く陸になったほうをとる
     span = cost.argmin(0)
     span[~area] = -1
     jj, ii = np.mgrid[0:ny, 0:nx]
     for _ in range(8):
         for parity in (0, 1):
             tot = cost.copy()
-            for k in range(4):
+            for k in range(NS):
                 for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
                     nb = shifted(span, dj, di, -1)
                     tot[k] += LAM * ((nb >= 0) & (nb != k))
@@ -308,28 +318,45 @@ def main():
     # 3) 記録や手がかりのある場所（後に書いたものほど優先）
     west = ward & box(130.950, 130.9595, 33.937, 33.947)
     shinmoji = ward & box(130.975, 131.010, 33.840, 33.900)
+    # 新門司は南と北で年がちがう。南の大きな区画は 1961〜69年の写真で更地、北（津村島のまわり）は 1974〜78年の写真でもまだ海
+    shin_n = shinmoji & (LATG >= 33.8695)
+    # 太刀浦は 2 つの区画。西（北西に突き出た区画）は 1974〜78年の写真で工事中、東は同じ写真でまだ海（2026-12-05 に写真で確かめた）
+    tachi_e = ward & (box(131.0085, 131.025, 33.955, 33.975) | box(131.000, 131.0085, 33.955, 33.9655))
+    tachi_w = ward & box(130.993, 131.0085, 33.955, 33.975) & ~tachi_e
+    # 猿喰のあたりの干拓地は 2 つ（地形分類）。南が大字猿喰＝猿喰新田、北は大字伊川で、いつの干拓かは確かめていない
+    saru = polder & near(130.981, 33.891, 1500)
+    SARU_SPLIT = 33.897
     REGIONS = [
         (ward & box(130.915, 130.9595, 33.893, 33.947), 1912, GUESS, "小森江〜大里の工場地帯と西海岸（工場が並んだ明治の末〜大正とみなす。埋め立ての年は確かめていない）"),
         (west, 1931, REC, "西海岸の埠頭（1919〜1931年の門司港の修築）"),
+        # 1961〜69年の写真はここで明るくとんでいて、海を陸と読んでいる。目で見ると 2 枚とも海なので、色のついた 1974〜78年の写真で分ける
+        (west & (obs[1] == 255), 1989, REC, EXT_NOTE),
         (PORT, 1890, REC, "門司築港の埋め立て（1890年度に完了）"),
-        (ward & box(130.972, 130.993, 33.950, 33.972), 1965, PHOTO, "田野浦の埠頭（1961〜69年の写真で、埋め立てたばかりの更地）"),
-        (ward & box(130.993, 131.014, 33.955, 33.975), 1981, REC, "太刀浦のコンテナ基地（1981年）"),
-        (shinmoji & (d <= 8), 1965, PHOTO, "新門司の岸寄り（1961〜69年の写真で、埋め立てたばかりの更地）"),
-        (shinmoji & (d > 8), 1971, GUESS, "新門司の沖（年は確かめていない）"),
-        (polder & near(130.981, 33.891, 1500), 1759, REC, "猿喰新田（1757年に着手、1759年に干拓）"),
+        (ward & box(130.972, 130.993, 33.950, 33.972), 1965, PHOTO, "田野浦の埠頭（1961〜69年の写真で、埋め立てたばかりの更地。開業は1971年6月）"),
+        (tachi_w, 1980, REC, "太刀浦の西の区画（第1コンテナターミナル。1980年11月に全面供用開始。1974〜78年の写真では、岸壁で囲った中を埋めている途中）"),
+        (tachi_e, 1987, PHOTO, "太刀浦の東の区画（1974〜78年の写真では海、2009年度の写真ではコンテナの岸壁。第2コンテナターミナルは1987年8月に供用開始）"),
+        (shinmoji & ~shin_n, 1965, PHOTO, "新門司の南の大きな区画（1961〜69年の写真で、埋め立てたばかりの更地。Ⅰ期は1962年に着手、1975年に完了）"),
+        (shin_n, 1989, PHOTO, "新門司の北の区画（1974〜78年の写真では海、2009年度の写真では陸。北地区の埋め立ては1980年から）"),
+        (saru & (LATG < SARU_SPLIT), 1759, REC, "猿喰新田（1757年に着手、1759年に干拓）"),
+        (saru & (LATG >= SARU_SPLIT), 1759, GUESS, "伊川の干拓地（年は確かめていない。となりの猿喰新田と同じころとみなした）"),
     ]
+    print("干拓地のマス（南＝猿喰／北＝伊川）:", int((recl & saru & (LATG < SARU_SPLIT)).sum()), int((recl & saru & (LATG >= SARU_SPLIT)).sum()),
+          " 緯度の幅:", [f"{LATG[m_].min():.4f}〜{LATG[m_].max():.4f}" for m_ in (recl & saru & (LATG < SARU_SPLIT), recl & saru & (LATG >= SARU_SPLIT))])
     for m, y, basis, note in REGIONS:
         put(recl & m, y, basis, note)
+    # 太刀浦の東の区画の南は、海を埋めた所ではなく、山を削った採石場（1961〜69年の写真では森の山。地形分類では盛土地で、いまは低い）。元からの陸にする
+    natural(recl & ward & box(131.0085, 131.025, 33.950, 33.9597))
     # 北九州空港の島（2006年開港）。古い写真が無いので、写真では決めない
     airport = component_at(land, 131.0349, 33.8459)
     put(airport, 1989, GUESS, "北九州空港の島（2006年に開港。島が陸になった年は確かめていない）")
-    # 巌流島：決闘のころは今の数分の一の小島。ピンのまわりだけ元の島にして、残りは埋め立て（時期は推測）
+    # 巌流島：決闘のころは今の数分の一の小島。ピンのまわりだけ元の島にして、残りは埋め立て。
+    # 年は、観光案内にある「埋め立ての完成を記念する碑が1910年に建った」をとった（市や県の資料では確かめていない。docs/史実メモ.md §6-24）
     g = next(s for s in SITES if s["id"] == "ganryujima")
     ganryu = component_at(land, g["lon"], g["lat"])
     gj, gi = cell(g["lon"], g["lat"])
     core = np.zeros_like(land)
     core[gj - 1:gj + 2, gi - 1:gi + 2] = True
-    put(ganryu, 1955, GUESS, "巌流島（決闘のころの小島のまわりを埋め立てた。年は確かめていない）")
+    put(ganryu, 1910, GUESS, "巌流島（決闘のころの小島のまわりを埋め立てた。観光案内に、埋め立ての完成を記念する碑が1910年に建ったとある。市や県の資料では確かめていない）")
     natural(ganryu & core)
 
     # 3.5) 地形分類で埋立地の印が抜けている所：埋立地にかこまれた低い「元からの陸」の切れはしは、となりと同じ年に埋めたとみなす
@@ -381,58 +408,121 @@ def main():
 
     # 4.5) 写真：何枚目の写真まで海だったか。干拓地（田）・線路・空港の島は写真で動かさない
     area = recl & (yr != NAT) & ~band & ~polder & ~airport
+    rec_fixed = np.isin(why, [n_ for n_, (basis, _) in enumerate(reasons) if basis == REC])  # 記録で年を決めたマス（写真で動かなかった分は、切れはしでも残す）
     base = yr.copy()
-    k0 = (base > PHOTO_AT[0]).astype(int) + (base > PHOTO_AT[1]) + (base > PHOTO_AT[2])
-    strong = (PORT | west) & (base <= 1931)
-    span, miss, _ = photo_spans(obs, area, k0, strong)
+    k0 = (base > PHOTO_AT[0]).astype(int) + (base > PHOTO_AT[1])
+    assert (why[area] >= 0).all()
+    prior = np.zeros((ny, nx))
+    for n_, (basis, _) in enumerate(reasons):
+        prior[why == n_] = PRIOR[basis]
+    # 1961〜69年の写真は白黒で、明るくとんだ海を陸と読むことがある。目で見て「まだ海」と確かめた所は、読み取りを海に直す。
+    #   太刀浦：この写真には埠頭がまだ無く、自然の海岸と海だけ（2026-12-05 に写真で確かめた）
+    seen = [o.copy() for o in obs]
+    seen[0][recl & (tachi_w | tachi_e)] = 255
+    # 逆の読みちがい（陸を水と読む）も、目で確かめた所は直す。
+    #   大里の岸の 2 マス：1961〜69年の写真で水と読むが、目で見ると岸の線は 1974〜78年の写真と同じ。
+    #   そのままだと、まわりの読めないマスがこの 2 マスに合わせて、9 マスが 1971 年になる（同じ日に確かめた）
+    seen[0][recl & ward & box(130.9330, 130.9343, 33.9108, 33.9120)] = 0
+    span, miss, _ = photo_spans(seen, area, k0, prior)
     low_nat = land & ~recl & (h < HMAX)
     print("元からの低い陸で水と読んだ割合（読みちがいの目安）:",
           [f"{PHOTO_NAMES[p] if p < 3 else 'いま'} {(obs[p][low_nat] == 255).mean():.3f}" for p in range(4)])
-    print("写真で決めるマス:", int(area.sum()), " 区間ごと:", [int((span[area] == k).sum()) for k in range(4)],
+    print("写真で決めるマス:", int(area.sum()), " 区間ごと:", [int((span[area] == k).sum()) for k in range(NS)],
           " 下書きとちがう:", int((area & (span != k0)).sum()))
     print("決めた区間と食いちがう読み取り:", [f"{PHOTO_NAMES[p]} {b}/{n}" for p, (b, n) in enumerate(miss)])
     chg = area & (span != k0)
     put(chg & (span == 0), PHOTO_AT[0], PHOTO, "1961〜69年の写真ですでに陸（それより前のいつ陸になったかは分からない）")
     put(chg & (span == 1), PHOTO_YEAR[1], PHOTO, "1961〜69年の写真では海、1974〜78年の写真では陸")
     put(chg & (span == 2), PHOTO_YEAR[2], PHOTO, "1974〜78年の写真では海、2009年度の写真では陸")
-    put(chg & (span == 2) & (PORT | west), PHOTO_YEAR[2], REC, "門司港の岸壁を沖へ出した所（1983〜1989年の工事。1974〜78年の写真では海）")
-    put(chg & (span == 3), PHOTO_YEAR[3], PHOTO, "2009年度の写真では海、いまの写真では陸")
+    put(chg & (span == 2) & (PORT | west), PHOTO_YEAR[2], REC, EXT_NOTE)
+    rec_fixed &= ~chg
+
+    # 4.6) 昔の写真で、海の中の小さな陸だった所（新門司の北の小島など）は、埋め立てより前からある島とみなして元からの陸にする。
+    #      1974〜78年の写真の時点で大きな陸とつながっていない小さなかたまり（6 マス以上）のうち、1961〜69年の写真ですでに陸のマスがあるもの。
+    #      かたまりの中に元からの陸のマス（地形分類に残った岩）があってもよい。ただし、写真より前に年が決まっていたマス
+    #      （巌流島のまわりの埋め立てなど）をふくむかたまりは動かさない
+    isles = []
+    lab, n = label(land & (yr <= PHOTO_YEAR[1]))
+    size = np.bincount(lab.ravel(), minlength=n + 1)
+    for k in np.flatnonzero((size >= FRAG) & (size < ISLE)).tolist():
+        comp = lab == k
+        edge = comp[0].any() or comp[-1].any() or comp[:, 0].any() or comp[:, -1].any()  # 格子のふちで切れているものは、島かどうか分からない
+        if k == 0 or edge or (comp & (yr != NAT) & ~chg).any() or not (comp & area & (span == 0)).any():
+            continue
+        j, i = np.argwhere(comp)[0]
+        isles.append(f"{LONG[j, i]:.4f},{LATG[j, i]:.4f} {int(comp.sum())}マス")
+        natural(comp)
+    print("昔の写真で海の中にあった小島（元からの陸にした）:", isles)
+
+    # 4.7) 数マスだけ年のちがう切れはし（写真の読みちがいが多い）は、となりの埋立地でいちばん多い年に合わせる
+    moved = 0
+    for _ in range(3):
+        again = False
+        for y in sorted(set(yr[land & (yr != NAT)].tolist())):
+            lab, n = label(land & (yr == y))
+            size = np.bincount(lab.ravel(), minlength=n + 1)
+            for k in np.flatnonzero(size < FRAG).tolist():
+                comp = lab == k
+                if k == 0 or (comp & (pin_cells | rec_fixed)).any():
+                    continue
+                ring = dilate(comp) & ~comp & land & (yr != NAT)
+                if not ring.any():
+                    continue
+                ys_, cnt = np.unique(yr[ring], return_counts=True)
+                y2 = int(ys_[cnt.argmax()])
+                ws, cnt = np.unique(why[ring & (yr == y2)], return_counts=True)
+                yr[comp] = y2
+                why[comp] = ws[cnt.argmax()]
+                moved += int(comp.sum())
+                again = True
+        if not again:
+            break
+    print("年のちがう小さな切れはしを、となりの年に合わせた:", moved, "マス")
 
     # 5) 史跡のピンのまわりは、その史跡の年までに陸にする。年は、その年より前のいちばん近い段（なければ元からの陸）。
-    #    岸をなめらかに沖へふくらませる（点では「その年の陸からの距離 + 0.8 マス」まで、まわりへ行くほど 0 に近づける）
+    #    岸をなめらかに沖へふくらませる（点では「その年の陸からの距離 + 0.8 マス」まで、まわりへ行くほど 0 に近づける）。
+    #    大きな陸にあるピンは、その年の大きな陸（1000 マス以上）とつなげる（近くの数マスの切れはしとつないでも、島になるだけなので）
+    dem_lab, _ = label(land)
+    dem_size = np.bincount(dem_lab.ravel())
+
+    def main_land(y):
+        L = land & (yr <= y)
+        lab_, n_ = label(L)
+        return L & (np.bincount(lab_.ravel(), minlength=n_ + 1)[lab_] >= 1000)
+
     years0 = sorted(set(yr[land & (yr != NAT)].tolist()))
     want = {}
     for s in SITES:
         j, i = cell(s["lon"], s["lat"])
         if land[j, i] and yr[j, i] > s["year"]:
             target = max([y for y in years0 if y <= s["year"]], default=NAT)
-            want.setdefault(target, []).append((j, i, s["name"], s["year"]))
+            want.setdefault(target, []).append((j, i, s["name"], s["year"], bool(dem_size[dem_lab[j, i]] >= 1000)))
     pin_note = rid(GUESS, "史跡のピンのまわり（その史跡の年までには陸だったとみなす）")
     for target in sorted(want):
-        pts = [p for p in want[target] if yr[p[0], p[1]] > target]
-        if not pts:
-            continue
-        de = dist_from(land & (yr <= target))
-        thr = np.zeros((ny, nx))
-        for j, i, name, year in pts:
-            v = de[j, i] + 0.8
-            R = max(2.5, 1.6 * v)
-            r = int(math.ceil(R))
-            j0, j1, i0, i1 = max(0, j - r), min(ny, j + r + 1), max(0, i - r), min(nx, i + r + 1)
-            jj, ii = np.mgrid[j0:j1, i0:i1]
-            k = np.clip(1 - (np.hypot(jj - j, ii - i) / R) ** 2, 0, 1) ** 2
-            thr[j0:j1, i0:i1] = np.maximum(thr[j0:j1, i0:i1], v * k)
-        m = recl & (yr > target) & (thr > 0) & (de <= thr)
-        print(f"ピンのまわりを {'元からの陸' if target == NAT else target} に:", [f"{name}（{year}年）" for _, _, name, year in pts], int(m.sum()), "マス")
-        if target == NAT:
-            natural(m)
-        else:
-            yr[m] = target
-            why[m] = pin_note
+        for big in (True, False):
+            pts = [p for p in want[target] if p[4] == big and yr[p[0], p[1]] > target]
+            if not pts:
+                continue
+            base_land = main_land(target) if big else land & (yr <= target)
+            de = dist_from(base_land)
+            thr = np.zeros((ny, nx))
+            for j, i, name, year, _ in pts:
+                v = de[j, i] + 0.8
+                R = max(2.5, 1.6 * v)
+                r = int(math.ceil(R))
+                j0, j1, i0, i1 = max(0, j - r), min(ny, j + r + 1), max(0, i - r), min(nx, i + r + 1)
+                jj, ii = np.mgrid[j0:j1, i0:i1]
+                k = np.clip(1 - (np.hypot(jj - j, ii - i) / R) ** 2, 0, 1) ** 2
+                thr[j0:j1, i0:i1] = np.maximum(thr[j0:j1, i0:i1], v * k)
+            m = recl & (yr > target) & (thr > 0) & (de <= thr)
+            print(f"ピンのまわりを {'元からの陸' if target == NAT else target} に:", [f"{name}（{year}年）" for _, _, name, year, _ in pts], int(m.sum()), "マス")
+            if target == NAT:
+                natural(m)
+            else:
+                yr[m] = target
+                why[m] = pin_note
 
     # 6) 年ごとに形をととのえる：陸にはさまれた細い水路と小さな水たまりは陸にし、ほかとつながらない小さな陸（数マス）は次の年へ送る
-    dem_lab, _ = label(land)
-    dem_size = np.bincount(dem_lab.ravel())
     tidy = rid(GUESS, "形をととのえた所（陸にはさまれた細い水路、小さな水たまり、数マスの離れた陸）")
 
     def settle(m, y):
@@ -442,13 +532,17 @@ def main():
             yr[m] = y
             why[m] = tidy
 
+    # 色のついた 1974〜78年の写真で水と読めて、年もそれより後に決めたマスは、水路うめで早めない
+    # （新門司の北の小島と岸のあいだの海。うめると、小島が最初から岸とつながってしまう。門司港の岸壁のきわの 2 マスも同じ）。
+    # 白黒の 1961〜69年の写真は、田を水と読むことが多いので、ここでは使わない（使うと区の外で 41 マスが 1912→1971 になる）
+    seen_wet = (obs[1] == 255) & (obs[3] != 255) & (yr > PHOTO_AT[1])
     ys = [NAT] + sorted(set(yr[land & (yr != NAT)].tolist()))
     for n_, y in enumerate(ys):
         for _ in range(4):
             changed = False
             # 陸と陸にはさまれた幅 4 マスまでの水路・入り江（線路の盛土など、海を埋めたのではない所）は陸にする
             L = land & (yr <= y)
-            gap = erode(dilate(L, 2), 2) & ~L & recl & (yr > y)
+            gap = erode(dilate(L, 2), 2) & ~L & recl & (yr > y) & ~seen_wet
             if gap.any():
                 settle(gap, y)
                 changed = True
@@ -520,8 +614,13 @@ def main():
         "steps": steps,
     }
     json.dump(info, open(os.path.join(PREVIEW, "coast.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    np.save(os.path.join(PREVIEW, "why.npy"), why)  # 確認用（マスごとの、年を決めたよりどころの番号）
+    json.dump(reasons, open(os.path.join(PREVIEW, "reasons.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("書き出し先:", PREVIEW)
     print("段:", [(s["year"], s["cells"]) for s in steps])
+    for s in steps:  # マスの少ない段は、場所を出して確かめる
+        if s["cells"] < 40:
+            print(f"  {s['year']}年の段のマス:", [f"{LONG[j, i]:.4f},{LATG[j, i]:.4f}" for j, i in np.argwhere(land & (yr == s["year"]))[:40]])
     by = {}
     for s in steps:
         for p in s["parts"]:

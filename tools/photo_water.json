@@ -6,26 +6,26 @@
    "layer": "ort_old10",
    "when": "1961〜69年",
    "tiles": 281,
-   "unknown_land_cells": 3411,
-   "sea_read_as_water": 0.9852,
-   "land_read_as_water_raw": 3384,
-   "land_read_as_water": 2077
+   "unknown_land_cells": 3421,
+   "sea_read_as_water": 0.9845,
+   "land_read_as_water_raw": 3356,
+   "land_read_as_water": 2072
   },
   {
    "layer": "gazo1",
    "when": "1974〜78年",
    "tiles": 263,
-   "unknown_land_cells": 4110,
-   "sea_read_as_water": 0.9426,
-   "land_read_as_water_raw": 1179,
-   "land_read_as_water": 967
+   "unknown_land_cells": 3965,
+   "sea_read_as_water": 0.9592,
+   "land_read_as_water_raw": 1130,
+   "land_read_as_water": 918
   },
   {
    "layer": "nendophoto2009",
    "when": "2009年度",
    "tiles": 320,
    "unknown_land_cells": 3,
-   "sea_read_as_water": 0.9864,
+   "sea_read_as_water": 0.9865,
    "land_read_as_water_raw": 267,
    "land_read_as_water": 219
   },
@@ -33,10 +33,10 @@
    "layer": "seamlessphoto",
    "when": "いま",
    "tiles": 327,
-   "unknown_land_cells": 212,
-   "sea_read_as_water": 0.9911,
-   "land_read_as_water_raw": 5325,
-   "land_read_as_water": 579
+   "unknown_land_cells": 227,
+   "sea_read_as_water": 0.9916,
+   "land_read_as_water_raw": 5323,
+   "land_read_as_water": 577
   }
  ],
  "nx": 309,
@@ -55,6 +55,8 @@
  "params": {
   "sub": 3,
   "half": 2,
+  "edge": 3,
+  "dark_jpg": 16,
   "blk": 6,
   "near": [
    6,

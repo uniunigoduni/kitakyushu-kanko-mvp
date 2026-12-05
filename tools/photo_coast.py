@@ -8,6 +8,7 @@ uv run --with pillow --with numpy python -I tools/photo_coast.py <タイルの�
 - 読み取り方：1 マス（60 m）を 3×3 に分け、それぞれ 5×5 画素の明るさ・色・ざらつき（明るさのばらつき）を、
   近くの「いまも海の所（陸から 2 マス以上はなれた海）」とくらべる。ざらつきが少なく、白黒写真は明るさが、カラー写真は色あいが海に近ければ水。
   9 つのうち 5 つ以上が水ならそのマスは海。写真が無い・真っ白・透明な所は「読み取れない」。
+  写真の無い所のふち（約 60 m）も読まない。ふちは色がくるっていて、海が陸に見えるため（新門司の北で、そう読んでいた）。
 - 確かめ方：いまの写真の読み取りを data/terrain.bin の陸と海にくらべた合い具合を表示する。
   絵の出力フォルダを書くと、場所ごとに写真へ読み取り結果を重ねた絵を出すので、目で確かめる。
 - 白黒の 1961〜69年は、暗くて平らな陸（田・干潟・影）を海と取りちがえやすい。使うのは埋立地のマスだけにする（tools/build_coast.py）。
@@ -30,6 +31,8 @@ LAYERS = [  # 名前、拡張子、撮った時期、白黒か
 ]
 SUB = 3      # 1 マスを SUB×SUB に分ける
 HALF = 2     # 分けた 1 つにつき (2*HALF+1)² 画素を見る
+EDGE = 3     # 写真の無い所のふちから、分けた EDGE つぶん（約 60 m）は読まない
+DARK_JPG = 16  # JPEG のタイルは、写真の無い所（黒）のふちがにじんで、真っ黒でない暗い画素が残る。ここまでの暗さは「写真が無い」とみる
 LAND, WATER, UNKNOWN = 0, 255, 128
 # 絵にして確かめる場所（名前、経度、緯度）
 VIEWS = [("mojiko", 130.9617, 33.9452), ("dairi", 130.932, 33.907), ("tanoura", 130.983, 33.962), ("tachinoura", 131.003, 33.965),
@@ -52,10 +55,11 @@ def pixel(lon, lat):
 
 
 def mosaic(folder, layer, ext):
-    """タイルをつなげた写真（RGB）と、写真がある画素の印"""
+    """タイルをつなげた写真（RGB）と、読める画素の印、写真の無い画素の印"""
     W, H = (X1 - X0 + 1) * 256, (Y1 - Y0 + 1) * 256
     rgb = np.zeros((H, W, 3), np.uint8)
     ok = np.zeros((H, W), bool)
+    gone = np.ones((H, W), bool)
     n = 0
     for ty in range(Y0, Y1 + 1):
         for tx in range(X0, X1 + 1):
@@ -70,14 +74,16 @@ def mosaic(folder, layer, ext):
                 continue
             ys, xs = (ty - Y0) * 256, (tx - X0) * 256
             rgb[ys:ys + 256, xs:xs + 256] = a[..., :3]
-            # 透明・真っ白・真っ黒は、写真の無い所
-            ok[ys:ys + 256, xs:xs + 256] = (a[..., 3] > 250) & (a[..., :3].min(-1) < 250) & (a[..., :3].max(-1) > 3)
+            # 透明・真っ黒は、写真の無い所。真っ白は、写真はあるが読めない所
+            photo = (a[..., 3] > 250) & (a[..., :3].max(-1) > (DARK_JPG if ext == "jpg" else 3))
+            gone[ys:ys + 256, xs:xs + 256] = ~photo
+            ok[ys:ys + 256, xs:xs + 256] = photo & (a[..., :3].min(-1) < 250)
             n += 1
-    return rgb, ok, n
+    return rgb, ok, gone, n
 
 
-def features(rgb, ok):
-    """分けた 1 つごとの、明るさの平均・ばらつき、色の平均、写真があるか"""
+def features(rgb, ok, gone):
+    """分けた 1 つごとの、明るさの平均・ばらつき、色の平均、読めるか、写真が無いか"""
     sj = (np.arange(ny * SUB) - (SUB - 1) / 2) / SUB
     si = (np.arange(nx * SUB) - (SUB - 1) / 2) / SUB
     lat = B["lat1"] - sj / (ny - 1) * (B["lat1"] - B["lat0"])
@@ -89,6 +95,7 @@ def features(rgb, ok):
     gray = (rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114).astype(np.float32)
     shape = (len(cy), len(cx))
     cnt = np.zeros(shape, np.float32)
+    lost = np.zeros(shape, np.float32)
     s1 = np.zeros(shape, np.float32)
     s2 = np.zeros(shape, np.float32)
     col = np.zeros(shape + (3,), np.float32)
@@ -100,6 +107,7 @@ def features(rgb, ok):
             v = (ok[yy, xx] & inside).astype(np.float32)
             g = gray[yy, xx]
             cnt += v
+            lost += gone[yy, xx] | ~inside
             s1 += g * v
             s2 += g * g * v
             col += rgb[yy, xx].astype(np.float32) * v[..., None]
@@ -107,7 +115,7 @@ def features(rgb, ok):
     mean = s1 / n
     std = np.sqrt(np.maximum(s2 / n - mean * mean, 0))
     full = (2 * HALF + 1) ** 2
-    return mean, std, col / n[..., None], cnt >= 0.6 * full
+    return mean, std, col / n[..., None], cnt >= 0.6 * full, lost > 0.4 * full
 
 
 def dilate(m, r=1):
@@ -251,8 +259,10 @@ def main():
     sheet = Image.new("L", (nx * len(LAYERS), ny), UNKNOWN)
     info = []
     for n, (layer, ext, when, mono) in enumerate(LAYERS):
-        rgb, ok, tiles = mosaic(folder, layer, ext)
-        mean, std, col, valid = features(rgb, ok)
+        rgb, ok, gone, tiles = mosaic(folder, layer, ext)
+        mean, std, col, valid, gap = features(rgb, ok, gone)
+        # 写真の無い所のふちは読まない。1 つだけの欠けは数えず、まとまった欠け（まわり 4 つも欠け）のふちから EDGE つぶん
+        valid &= ~dilate(~dilate(~gap, 1), 1 + EDGE)
         rawst, st = classify(mean, std, col, valid, mono)
         print(layer, st, flush=True)
         state = clean(rawst)
@@ -274,14 +284,14 @@ def main():
             small.save(os.path.join(out_dir, f"{layer}_all.jpg"), quality=70)
             for name, lon, lat in VIEWS:
                 overlay(rgb, state, lon, lat, os.path.join(out_dir, f"{layer}_{name}.jpg"), span=70)
-        del rgb, ok, mean, std, col, valid
+        del rgb, ok, gone, mean, std, col, valid, gap
     sheet.save(OUT_PNG, optimize=True)
     json.dump({
         "source": "国土地理院 地理院タイル（年代別の空中写真）を読み取って作成",
         "layout": f"photo_water.png は幅 {nx}×{len(LAYERS)}・高さ {ny}。左から layers の順。0=陸、255=海、128=写真が無い・読み取れない",
         "layers": info, "nx": nx, "ny": ny,
         "tiles": {"z": Z, "x": [X0, X1], "y": [Y0, Y1]},
-        "params": {"sub": SUB, "half": HALF, "blk": BLK, "near": [NEAR, NEAR_COLOR], "reach": REACH, "ref": [REF_OFF, REF_MIN], "TM": [TM, TM_MAX], "TS": [TS, TS_MAX],
+        "params": {"sub": SUB, "half": HALF, "edge": EDGE, "dark_jpg": DARK_JPG, "blk": BLK, "near": [NEAR, NEAR_COLOR], "reach": REACH, "ref": [REF_OFF, REF_MIN], "TM": [TM, TM_MAX], "TS": [TS, TS_MAX],
                    "TM_WIDE": TM_WIDE, "T_HUE": T_HUE, "K": K, "S_BAD": S_BAD, "M_BAD": M_BAD},
     }, open(OUT_JSON, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("DONE", OUT_PNG)
