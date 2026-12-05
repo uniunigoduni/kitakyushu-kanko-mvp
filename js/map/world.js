@@ -130,7 +130,8 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   // 現代の道。道の上には木を置かない。見積もった町のときは、家も置かない（道が建物に隠れて途切れないように）
   const roads = buildRoads(geo, shared, roadData);
   const trees = buildTrees(geo, shared, { clear: roads.userData.clear, town: townData });
-  const town = townData ? buildRealTown(geo, shared, townData) : buildTown(geo, shared, roads.userData.clear);
+  // 岸壁の土台は、町を作ったあとで手のあいたときに足される。足されたら描き直す
+  const town = townData ? buildRealTown(geo, shared, townData, () => { scheduleShadow(); wake(); }) : buildTown(geo, shared, roads.userData.clear);
   const rail = buildRail(geo, shared);
   const bridge = buildBridge(geo);
   scene.add(water, terrain, coastline.group, trees, town, roads, rail, bridge);

@@ -8,10 +8,12 @@
 //   その年から今の建物が建つまでのあいだ、「前の建物」を置く。家の大きさの区画には家を 1 軒、広い区画には家の並び、
 //   工場・倉庫の区画と、戦前の埋め立て地の広い区画には倉庫。昔の町並みは見積もりで、史実の再現ではない。
 // - 今の建物の長方形 1 つ、前の建物 1 つが、それぞれ 1 つのインスタンス。建つ年となくなる年を持ち、頂点シェーダーが出し入れする。
-// - 数が多い（2026-11 のデータで、今の建物 33,557 棟＝長方形 37,473 個、前の建物 25,818 棟）ので、1.5 km ごとのかたまり
-//   （メッシュは 87 個）に分け、画面で小さくしか見えない建物は描かない。
+// - 数が多い（2026-12 のデータで、今の建物 33,557 棟＝長方形 37,473 個、前の建物 25,740 棟）ので、1.5 km ごとのかたまり
+//   （メッシュは 87 個。ほかに、岸壁の土台のメッシュが 1 個）に分け、画面で小さくしか見えない建物は描かない。
 //   前の建物は今の建物と別のメッシュにして、1 つも残っていない年には描かない。
 // - 屋根の色は記録にない。瓦・茅・波板などの種類を、建てた年ごろと用途から割り振っている（見た目のための見積もり）。
+// - 陸か海かは 60 m のマスで決まるので、岸壁や桟橋の上の建物は、地図では水の上にはみ出すことがある。
+//   そういう建物の下には、石積みの土台（岸壁）を描く（下の「岸壁の土台」）。土台の形は見た目のためのもので、記録にはない。
 import * as THREE from 'three';
 import { VILLAGES, UNIT, Y_PER_M, townYearFn } from './geo.js';
 import { HOLE_GLSL, yearPatch, depthMaterialWith } from './props.js';
@@ -28,6 +30,13 @@ const FILL = 35;            // 町が広がってきてから、区画が建物�
 const HOUSE_LOT = 260;      // これより広い区画（m2）の「前の建物」は、1 軒の家ではなく、家の並びか倉庫にする
 const ROW_MAX = 24;         // 1 つの区画に並べる家の数の上限
 const SHED_MAX = 12;        // 1 つの区画に並べる倉庫の数の上限
+// 岸壁の土台
+const QUAY_WET = 0.05;      // 建物の箱の中心かすみで、地面がこれより低い（水面のうねりが届く）ときに、土台を付ける
+const QUAY_EDGE = 0.3;      // 土台を建物のまわりへ広げる幅は、建物の短い辺のこの割合。ただし
+const QUAY_EDGE_MIN = 0.3;  // 3 m（地図の単位で 0.3）より狭くも、
+const QUAY_EDGE_MAX = 0.8;  // 8 m より広くもしない（大きい倉庫ほど、まわりの岸壁が広く見える）
+const QUAY_DROP = 0.022;    // 土台の上の面は、建物の床からこれだけ下（床は 0.1 より上にあるので、うねりの山の 0.05 より上になる）
+const QUAY_FOOT = -0.3;     // 土台の底（水面より下）
 
 const srgb = (h) => new THREE.Color(h);
 const bytes = (h) => { const c = srgb(h); return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)]; };
@@ -35,12 +44,13 @@ const WALL_OLD = ['#8a7560', '#9b8a74', '#d6cdbb', '#7a6a58'].map(bytes);       
 const WALL_NEW = ['#d3cfc6', '#c1bcb2', '#aeaaa2', '#d9d2c4', '#b8b6b0'].map(bytes);
 const WALL_SHED = ['#b9b2a4', '#a99f8d', '#c4beb2'].map(bytes);                       // 倉庫・工場
 const WALL_BRICK = bytes('#94584a');
+const WALL_QUAY = bytes('#8d897f');                                                   // 岸壁の土台の横の面
 const pick = (list, u) => list[Math.min(list.length - 1, Math.floor(u * list.length))];
 
 // 屋根の種類。インスタンスの色の 4 つめに「種類 × 32 ＋ 濃さ（0〜31）」で入れる
-const FLAT = 0, TILE = 1, THATCH = 2, SHEET = 3, SLATE = 4, BROWN = 5, BLUE = 6;
-const ROOF_NAMES = ['flat', 'tile', 'thatch', 'sheet', 'slate', 'brown', 'blue']; // 平らな屋根・いぶし瓦・茅・波板・黒っぽいスレート・茶の瓦・青い瓦
-const ROOFS = ['#b9b8b3', '#6c6f78', '#9a8964', '#8a8b88', '#4d5058', '#7b6253', '#5a6f88'];
+const FLAT = 0, TILE = 1, THATCH = 2, SHEET = 3, SLATE = 4, BROWN = 5, BLUE = 6, QUAY = 7;
+const ROOF_NAMES = ['flat', 'tile', 'thatch', 'sheet', 'slate', 'brown', 'blue', 'quay']; // 平らな屋根・いぶし瓦・茅・波板・黒っぽいスレート・茶の瓦・青い瓦・岸壁の土台の上の面
+const ROOFS = ['#b9b8b3', '#6c6f78', '#9a8964', '#8a8b88', '#4d5058', '#7b6253', '#5a6f88', '#a7a49b'];
 const tone = (kind, u) => kind * 32 + Math.min(31, Math.floor(u * 32));
 
 // 場所から決まる 0〜1 の数（読み込むたびに同じ町になるように、乱数は使わない）
@@ -327,8 +337,45 @@ function lookOf(b, shortSide) {
   return { pitch, wall, tone: tone(kind, b.u[6]) };
 }
 
+// ---------- 岸壁の土台 ----------
+// 箱（今の建物の長方形か、前の建物）の中心かすみが水にかかる建物の下に、平らな石積みの台を置く。
+// 水にかかるかどうかは、海岸線の段ごとに違う（あとの埋め立てで陸になる所がある）ので、かかっている段のあいだだけ出す。
+const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+// 段 s の形（geo.coastShape）で、その段のあいだ建っていて水にかかる箱に、印（wet0・wet1 = かかっている最初と最後の段）を付ける。
+// 返すのは、その段で水にかかる箱の数
+export function scanQuays(geo, boxes, s) {
+  const years = geo.coastYears, shape = geo.coastShape(s), from = years[s], until = s < years.length - 1 ? years[s + 1] : Infinity;
+  let n = 0;
+  for (const p of boxes) {
+    if (p.step > s || p.born >= until || p.die <= from) continue; // この段のあいだは建っていない
+    const hw = p.w / 2, hd = p.d / 2, k = geo.index(p.x, p.z);
+    if (k < 0 || shape.landDist[k] > 2.5 + Math.hypot(hw, hd) / geo.dx) continue; // 岸から遠い
+    const c = Math.cos(p.ang), sn = Math.sin(p.ang);
+    let low = geo.sample(shape.y, p.x, p.z);
+    for (const [sx, sz] of CORNERS) low = Math.min(low, geo.sample(shape.y, p.x + sx * hw * c - sz * hd * sn, p.z + sx * hw * sn + sz * hd * c));
+    if (low >= QUAY_WET) continue;
+    p.wet0 = Math.min(p.wet0 ?? s, s);
+    p.wet1 = Math.max(p.wet1 ?? s, s);
+    n++;
+  }
+  return n;
+}
+// 全部の段を調べたあとで、土台の並びを作る。土台は、建物と同じ道具で描く（高さ 0 の、平らな屋根の箱）
+export function quayList(geo, boxes) {
+  const years = geo.coastYears, last = years.length - 1, list = [];
+  for (const p of boxes) {
+    if (p.wet0 === undefined) continue;
+    const born = Math.max(p.born, years[p.wet0]), die = p.wet1 < last ? Math.min(p.die, years[p.wet1 + 1]) : p.die;
+    if (born >= die) continue;
+    const edge = Math.min(Math.max(Math.min(p.w, p.d) * QUAY_EDGE, QUAY_EDGE_MIN), QUAY_EDGE_MAX);
+    list.push({ ...p, quay: true, w: p.w + edge * 2, d: p.d + edge * 2, h: 0, pitch: 0, born, die, wall: WALL_QUAY, tone: tone(QUAY, 0.5) });
+  }
+  return list;
+}
+
 // ---------- 町を置く ----------
-export function buildRealTown(geo, shared, town) {
+// onChange = あとから足したもの（岸壁の土台）ができたときに呼ぶ（描き直しの合図）
+export function buildRealTown(geo, shared, town, onChange = null) {
   const { X, Z, W, D, ANG, lots } = town;
   const group = new THREE.Group();
   group.name = 'town';
@@ -364,18 +411,20 @@ export function buildRealTown(geo, shared, town) {
 
   // かたまりに分ける。今の建物（長方形ごと）と前の建物を、別の並びにする
   const cells = new Map();
+  const boxes = []; // 全部の箱（今の建物の長方形と、前の建物）。岸壁の土台を付けるかどうかを、あとで調べる
   for (const b of lots) {
     const key = (Math.floor(b.x / CHUNK) + 64) * 128 + Math.floor(b.z / CHUNK) + 64;
     let cell = cells.get(key);
     if (!cell) cells.set(key, cell = { now: [], old: [] });
     const look = lookOf(b, D[b.first] * UNIT);
     for (let i = b.first; i < b.first + b.n; i++) {
-      cell.now.push({ x: X[i], z: Z[i], w: W[i], d: D[i], ang: ANG[i], h: b.h, pitch: look.pitch, born: b.year2, die: NEVER, step: b.step, wall: look.wall, tone: look.tone, size: b.size });
+      const p = { x: X[i], z: Z[i], w: W[i], d: D[i], ang: ANG[i], h: b.h, pitch: look.pitch, born: b.year2, die: NEVER, step: b.step, wall: look.wall, tone: look.tone, size: b.size };
+      cell.now.push(p);
+      boxes.push(p);
     }
-    for (const p of b.pre) cell.old.push(p);
+    for (const p of b.pre) { cell.old.push(p); boxes.push(p); }
   }
   const base = lotGeometry();
-  const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
   const chunks = [], lo = new THREE.Vector3(), hi = new THREE.Vector3();
   // 1 つの並びを 1 つのメッシュにする。大きいものから並べる（小さいものから描くのをやめられるように）
   const makeMesh = (list) => {
@@ -398,10 +447,11 @@ export function buildRealTown(geo, shared, town) {
       const ground = Math.max(geo.heightAt(p.x, p.z), 0.1);
       let low = ground;
       for (const [sx, sz] of CORNERS) low = Math.min(low, Math.max(geo.heightAt(p.x + sx * hw * c - sz * hd * s, p.z + sx * hw * s + sz * hd * c), 0));
-      const y0 = low - 0.12;
+      // 岸壁の土台（p.quay）は、水面の下から、建物の床の少し下まで
+      const y0 = p.quay ? QUAY_FOOT : low - 0.12, top = p.quay ? ground - QUAY_DROP : ground;
       // 長い辺（形の x）を、向き (cos, sin)（東, 南）に合わせる。回すだけで、大きさはシェーダーが決める
       M.set([c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, p.x, y0, p.z, 1], r * 16);
-      T.set([p.born, p.die, p.step, ground - y0], r * 4);
+      T.set([p.born, p.die, p.step, top - y0], r * 4);
       DM.set([p.w, p.h, p.d, p.pitch], r * 4);
       C.set(p.wall, r * 4);
       C[r * 4 + 3] = p.tone;
@@ -427,6 +477,23 @@ export function buildRealTown(geo, shared, town) {
   };
   for (const cell of cells.values()) { makeMesh(cell.now); makeMesh(cell.old); }
 
+  // ---- 岸壁の土台（上の scanQuays・quayList） ----
+  // 段ごとの形（geo.coastShape）は作るのに時間がかかる。読み込みを待たせないように、手のあいたときに 1 段ずつ調べ、
+  // 終わったら土台をまとめて 1 つのメッシュにして足す
+  const quays = { count: 0, ready: false };
+  const idle = window.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 300 }) : (f) => setTimeout(f, 30);
+  let scanStep = geo.coastYears.length - 1;
+  const work = () => {
+    scanQuays(geo, boxes, scanStep--);
+    if (scanStep >= 0) { idle(work); return; }
+    const list = quayList(geo, boxes);
+    makeMesh(list);
+    quays.count = list.length;
+    quays.ready = true;
+    onChange?.();
+  };
+  idle(work);
+
   // 描く数を決める：かたまりごとに、カメラからの距離で「画面で detail px より小さくなる建物」を外す。
   // その年に 1 つも建っていないかたまり（まだ建っていない・もう残っていない）は、まるごと描かない。数が変わったら true（影を描き直す合図）
   function update(camera, bufferHeight, year) {
@@ -450,6 +517,7 @@ export function buildRealTown(geo, shared, town) {
 
   group.userData = {
     count: lots.length, rows: town.N, olds: town.olds, chunks, update, countAt: town.countAt, oldAt: town.oldAt,
+    quays, // 岸壁の土台（count = 数、ready = 調べ終わったか。確認用）
     get detail() { return state.detail; },
     set detail(v) { state.detail = v; },
     get height() { return uBH.value; },
