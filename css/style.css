@@ -1192,7 +1192,10 @@ body.is-stage .map-pins, body.is-stage .arrow-layer { opacity: 0; visibility: hi
 .stage-close:hover { background: var(--overlay); }
 .stage-year { margin: 0; padding-right: 36px; font: 500 12px/1.4 var(--mono); font-feature-settings: 'tnum'; color: var(--era-accent); }
 .stage-name { margin: 4px 36px 0 0; font-size: 18px; line-height: 1.4; font-weight: 700; color: var(--strong); letter-spacing: .03em; word-break: auto-phrase; text-wrap: balance; }
-.stage-cap { min-height: 3.4em; margin: 10px 0 0; font-size: 13.5px; line-height: 1.7; color: var(--text); word-break: auto-phrase; text-wrap: pretty; }
+/* 説明：全部の説明の見えない写し（is-sizer）を同じマスに重ねて、いちばん長い説明の高さをはじめから取っておく（途中で札の高さが変わらない） */
+.stage-capbox { display: grid; margin: 10px 0 0; }
+.stage-cap { grid-area: 1 / 1; min-width: 0; margin: 0; font-size: 13.5px; line-height: 1.7; color: var(--text); word-break: auto-phrase; text-wrap: pretty; }
+.stage-cap.is-sizer { visibility: hidden; }
 .stage-cap.is-in { animation: stage-cap 420ms ease both; }
 @keyframes stage-cap { from { opacity: 0; transform: translateY(4px); } }
 .stage-list { margin: 10px 0 0; padding-left: 1.2em; list-style: decimal; font-size: 13px; line-height: 1.7; color: var(--text); }
@@ -1217,7 +1220,7 @@ body.is-stage .map-pins, body.is-stage .arrow-layer { opacity: 0; visibility: hi
 @media (max-width: 760px) {
   .stage-card { left: 8px; right: 8px; bottom: 8px; width: auto; padding: 12px 12px 10px; }
   .stage-name { font-size: 16.5px; }
-  .stage-cap { margin-top: 8px; }
+  .stage-capbox { margin-top: 8px; }
   .popup.is-docked { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-height: 62%; }
   /* 札は窓の下いっぱいに出るので、拡大・縮小のボタンはその上へ */
   body.is-stage .map-zoom { bottom: calc(var(--stage-h, 0px) + 16px); }

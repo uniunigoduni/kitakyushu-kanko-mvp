@@ -169,7 +169,7 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     obj.position.set(x, Math.max(0, geo.heightAt(x, z)) + lift, z);
     labelScene.add(obj);
     // 埋め立て地の地名（新門司・空港）は、陸が上がってから出す
-    return { ...L, el, obj, name: L.t, on: true, w: 0, h: 0, step: L.from ? geo.coastStepAt(L.from) : 0 };
+    return { ...L, el, obj, name: L.t, y0: obj.position.y, on: true, w: 0, h: 0, step: L.from ? geo.coastStepAt(L.from) : 0 };
   });
   // ピンの下に入った地名は消す（ピンの側から、画面上の四角を渡してもらう）
   let blockers = null;
@@ -783,6 +783,11 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     setLabelBlockers(f) { blockers = f; labelSizes = true; },
     // 書体が変わったときなどに、地名の大きさを測り直す
     measureLabels() { labelSizes = true; },
+    // 地名を dy だけ持ち上げる（特別な場面の模型に重ならないように）。dy を省くと、元の高さへ戻す
+    liftLabel(name, dy = 0) {
+      for (const L of labels) if (L.name === name) L.obj.position.y = L.y0 + dy;
+      wake();
+    },
     // いま出ている地名の画面上の四角 [x0, y0, x1, y1]（赤い矢印が地名を避けるのに使う）
     labelRects() {
       const out = [];

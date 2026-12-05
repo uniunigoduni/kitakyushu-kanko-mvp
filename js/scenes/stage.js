@@ -9,7 +9,7 @@ import { yearToT } from '../eras.js';
 
 // 場面の中身は、開いたときに読み込む（史跡の special の値で選ぶ）。
 // 場面ができたものから足していく（dannoura：壇ノ浦・station：門司駅・war：戦時中の港）。ここにない史跡は、いつもの吹き出しで開く
-const SCENES = {};
+const SCENES = { dannoura: () => import('./dannoura.js') };
 const cache = {};
 const load = (k) => (cache[k] ??= SCENES[k]().then((m) => m.default).catch((err) => { delete cache[k]; throw err; }));
 
@@ -28,6 +28,9 @@ export function createStage(app, world, pins, popup) {
   const year = h('p', { class: 'stage-year' });
   const name = h('h2', { class: 'stage-name', id: 'stage-name' });
   const cap = h('p', { class: 'stage-cap', 'aria-live': 'polite' });
+  // 説明の長さで札の高さが変わると、収めた場面が札の下に入ってしまう。
+  // 全部の説明の見えない写しを同じマスに重ねて、いちばん長い説明の高さを、はじめから取っておく
+  const capBox = h('div', { class: 'stage-capbox' }, cap);
   const list = h('ol', { class: 'stage-list', hidden: true });
   const dots = h('div', { class: 'stage-dots', 'aria-hidden': 'true' });
   const read = h('button', { class: 'stage-btn is-main', type: 'button', text: '解説を読む', onclick: () => openDock() });
@@ -35,7 +38,7 @@ export function createStage(app, world, pins, popup) {
   const again = h('button', { class: 'stage-btn', type: 'button', text: 'もう一度', onclick: () => replay() });
   const card = h('section', { class: 'stage-card', 'aria-labelledby': 'stage-name', hidden: true },
     h('button', { class: 'stage-close', type: 'button', 'aria-label': '閉じる', text: '×', onclick: () => app.deselect() }),
-    year, name, cap, list, dots,
+    year, name, capBox, list, dots,
     h('div', { class: 'stage-actions' }, read, arBtn, again),
     h('p', { class: 'stage-note', text: NOTE }));
   map.append(card);
@@ -51,8 +54,9 @@ export function createStage(app, world, pins, popup) {
     cap.classList.remove('is-in');
     // 動きを減らす設定では、場面を1コマで止めるので、説明はまとめて並べる
     list.replaceChildren(...c.caps.map(([, t]) => h('li', { text: t })));
+    capBox.replaceChildren(cap, ...c.caps.map(([, t]) => h('p', { class: 'stage-cap is-sizer', 'aria-hidden': 'true', text: t })));
     list.hidden = !rm;
-    cap.hidden = rm;
+    capBox.hidden = rm;
     dots.hidden = rm;
     dots.replaceChildren(...c.caps.map(() => h('i')));
     arBtn.hidden = !s.pano;
@@ -106,7 +110,16 @@ export function createStage(app, world, pins, popup) {
     if (card.hidden || card.classList.contains('is-under')) return null;
     return [card.offsetLeft, card.offsetTop, card.offsetLeft + card.offsetWidth, card.offsetTop + card.offsetHeight];
   }
-  function frame(smoothly) {
+  // 場面の構図は、1 つだけのことも、時刻で移っていくこともある（構図の t 秒になったら、move 秒かけて移る）
+  function camAt(c, t) {
+    let k = 0;
+    for (let i = 1; i < c.cams.length; i++) if (t >= (c.cams[i].t ?? 0)) k = i;
+    return c.cams[k];
+  }
+  // 場面の中の時刻（繰り返す場面は巻き戻し、そうでない場面は終わりで止まる）。動きを減らす設定では、止めて見せる 1 コマの時刻
+  const sceneT = (c) => (reducedMotion() ? c.def.still ?? c.def.duration : c.def.loop ? c.t % c.def.duration : Math.min(c.t, c.def.duration));
+  // time：なめらかに動かすときの、動きの長さの目安（camera-controls の smoothTime。落ち着くまでは、この 2.6 倍ほど）
+  function frame(smoothly, time = 0.8) {
     const c = cur;
     if (!c?.cam) return;
     const { W, H } = world.size;
@@ -131,6 +144,7 @@ export function createStage(app, world, pins, popup) {
     const T = [P[0] - ca * ax - cp * sa * ay, P[1] + sp * ay, P[2] + sa * ax - cp * ca * ay];
     env.focus = 1 - cy / H; // ぼかしの帯の真ん中を、場面の真ん中に
     world.setFx({ focus: env.focus });
+    if (smoothly) controls.smoothTime = time;
     world.view({ target: T, distance: d, polar: p, azimuth: a }, smoothly);
   }
 
@@ -242,6 +256,9 @@ export function createStage(app, world, pins, popup) {
       setPointScale(ctx);
       inst.update(t, dt, c.t);
       setCap(c, t);
+      // 次の構図の時刻になったら、ゆっくり移る
+      const cam = camAt(c, t);
+      if (cam !== c.cam) { c.cam = cam; frame(true, (cam.move ?? 2.6) / 2.6); }
       world.wake();
     }));
   }
@@ -258,7 +275,8 @@ export function createStage(app, world, pins, popup) {
     }
     if (id !== token || app.selected !== s) return true;
     const rm = reducedMotion();
-    const c = { s, def, base, t: 0, capI: -1, caps: def.captions ?? [], offs: [], cam: def.camera(world), inst: null, hole: null, holeOff: null, end: null };
+    const c = { s, def, base, t: 0, capI: -1, caps: def.captions ?? [], offs: [], cams: [].concat(def.camera(world)), cam: null, inst: null, hole: null, holeOff: null, end: null };
+    c.cam = camAt(c, sceneT(c));
     cur = c;
     body.classList.add('is-stage');
     fillCard(c);
@@ -270,6 +288,8 @@ export function createStage(app, world, pins, popup) {
     c.end = world.takeover((kind) => { if (cur === c) leave(kind === 'zoom' ? 'zoom' : 'back'); });
     frame(!rm);
     envTo(def.look ?? {}, 0.8);
+    // 模型に重なる地名は、場面の間だけ持ち上げる
+    for (const n in def.lift ?? {}) world.liftLabel(n, def.lift[n]);
     if (def.year != null && Math.abs(app.year - def.year) > 0.6) app.animateT(yearToT(def.year + 0.5));
     build(c);
     return true;
@@ -284,6 +304,7 @@ export function createStage(app, world, pins, popup) {
     for (const off of c.offs) off();
     c.holeOff?.();
     if (c.inst) removeInst(c.inst);
+    for (const n in c.def.lift ?? {}) world.liftLabel(n);
     resetLights();
     world.setHole(null);
     world.focusShadow(null);
@@ -326,8 +347,31 @@ export function createStage(app, world, pins, popup) {
     c.t = 0;
     c.capI = -1;
     resetLights();
-    envTo(c.def.look ?? {}, 0.8);
+    envTo({ ...BASE, ...(c.def.look ?? {}) }, 0.8); // 場面の途中で変えた光（夕方の色など）も、はじめの色へ戻す
+    c.cam = camAt(c, 0); // 構図も、はじめのものへ
+    frame(true);
     build(c);
+  }
+
+  // 確認用（tools/shots.mjs の eval から呼ぶ。画面のどのボタンからも呼ばない）：
+  // 場面を t 秒の所まで一気に進めて、カメラ・光・木の穴も行き先に置く。コマの遅いパソコンでも、途中の絵を撮れるようにする
+  function seek(t) {
+    const c = cur;
+    if (!c?.inst) return false;
+    const d = c.def, dt = 1 / 30;
+    const at = (u) => (d.loop ? u % d.duration : Math.min(u, d.duration));
+    for (let u = c.t; u < t; u += dt) c.inst.update(at(u), dt, u);
+    c.t = Math.max(c.t, t);
+    c.inst.update(at(c.t), 0, c.t);
+    setCap(c, at(c.t));
+    c.holeOff?.();
+    if (c.hole) world.setHole(c.hole);
+    c.cam = camAt(c, at(c.t));
+    frame(false);
+    tau = 0;
+    stepEnv(1);
+    world.wake();
+    return true;
   }
 
   // ---------- 解説（いつもの吹き出しの中身を、窓の端に寄せて出す） ----------
@@ -357,14 +401,21 @@ export function createStage(app, world, pins, popup) {
   app.on('deselect', () => leave('back'));
   // 時代を動かして、その史跡がない時代に入ったら閉じる
   app.on('era', (era) => { if (cur && !cur.s.eras.includes(era.id)) app.deselect(); });
-  new ResizeObserver(() => { if (cur) { syncH(); frame(false); } }).observe(map);
+  new ResizeObserver(() => {
+    if (!cur) return;
+    syncH();
+    // 窓の幅で構図を変える場面があるので、構図を作り直す
+    cur.cams = [].concat(cur.def.camera(world));
+    cur.cam = camAt(cur, sceneT(cur));
+    frame(false);
+  }).observe(map);
   // 場面の中身は、地図が落ち着いてから先に読み込んでおく
   setTimeout(() => { for (const k in SCENES) load(k).catch(() => {}); }, 2500);
 
   const stage = {
     has: (s) => !!(s && SCENES[s.special]),
     owns: (s) => stage.has(s),
-    enter, leave, snapshot,
+    enter, leave, snapshot, seek,
     get active() { return !!cur; },
     get site() { return cur?.s ?? null; },
   };
