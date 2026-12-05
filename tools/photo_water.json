@@ -1,0 +1,82 @@
+{
+ "source": "国土地理院 地理院タイル（年代別の空中写真）を読み取って作成",
+ "layout": "photo_water.png は幅 309×4・高さ 324。左から layers の順。0=陸、255=海、128=写真が無い・読み取れない",
+ "layers": [
+  {
+   "layer": "ort_old10",
+   "when": "1961〜69年",
+   "tiles": 281,
+   "unknown_land_cells": 3411,
+   "sea_read_as_water": 0.9852,
+   "land_read_as_water_raw": 3384,
+   "land_read_as_water": 2077
+  },
+  {
+   "layer": "gazo1",
+   "when": "1974〜78年",
+   "tiles": 263,
+   "unknown_land_cells": 4110,
+   "sea_read_as_water": 0.9426,
+   "land_read_as_water_raw": 1179,
+   "land_read_as_water": 967
+  },
+  {
+   "layer": "nendophoto2009",
+   "when": "2009年度",
+   "tiles": 320,
+   "unknown_land_cells": 3,
+   "sea_read_as_water": 0.9864,
+   "land_read_as_water_raw": 267,
+   "land_read_as_water": 219
+  },
+  {
+   "layer": "seamlessphoto",
+   "when": "いま",
+   "tiles": 327,
+   "unknown_land_cells": 212,
+   "sea_read_as_water": 0.9911,
+   "land_read_as_water_raw": 5325,
+   "land_read_as_water": 579
+  }
+ ],
+ "nx": 309,
+ "ny": 324,
+ "tiles": {
+  "z": 15,
+  "x": [
+   28296,
+   28314
+  ],
+  "y": [
+   13089,
+   13108
+  ]
+ },
+ "params": {
+  "sub": 3,
+  "half": 2,
+  "blk": 6,
+  "near": [
+   6,
+   40
+  ],
+  "reach": 30,
+  "ref": [
+   2,
+   45
+  ],
+  "TM": [
+   8.0,
+   22.0
+  ],
+  "TS": [
+   5.0,
+   10.0
+  ],
+  "TM_WIDE": 30.0,
+  "T_HUE": 0.045,
+  "K": 3.0,
+  "S_BAD": 9.0,
+  "M_BAD": 14.0
+ }
+}
