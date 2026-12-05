@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { Y_PER_M, SUNK, townYearFn } from './geo.js';
+import { Y_PER_M, townYearFn } from './geo.js';
 
 // 地図の端で背景色へ溶かす。端の線がまっすぐにならないよう、ゆるい揺らぎを足す
 export const EDGE_GLSL = /* glsl */`
@@ -50,10 +50,11 @@ function concavity(geo, i, j) {
   return s / n - geo.hm[j * geo.nx + i];
 }
 
-// 埋め立て地の頂点：段 aFrom になるまで沈め、uCoast が aFrom - 1 → aFrom と進む間に水面から上げる
-const RISE_GLSL = /* glsl */`
-  float rise = aFrom > 0.5 ? clamp(uCoast - aFrom + 1.0, 0.0, 1.0) : 1.0;
-  transformed.y = mix(${SUNK.toFixed(2)}, transformed.y, rise);`;
+// 頂点の高さ：その時代の陸の形 A・B の高さ（aYA・aYB。createCoastline が入れる）を混ぜる。
+// 埋め立て地の頂点は、陸になる段までは水面の下にあり、段と段の間で水面から上がる
+const SHAPE_DECL = 'attribute float aYA; attribute float aYB; uniform float uCoastMix;';
+const SHAPE_GLSL = /* glsl */`
+  transformed.y = mix(aYA, aYB, uCoastMix);`;
 
 // town = 現実の建物（town.js の readTown）。あるときは、地面の町の色を、まわりの建物が建ったころから付ける
 export function buildTerrain(geo, shared, town = null) {
@@ -115,6 +116,7 @@ export function buildTerrain(geo, shared, town = null) {
     position: new THREE.BufferAttribute(pos, 3), color: new THREE.BufferAttribute(col, 3),
     aMask: new THREE.BufferAttribute(aMask, 1), aTown: new THREE.BufferAttribute(aTown, 1), aFrom: new THREE.BufferAttribute(aFrom, 1),
     aShore: new THREE.BufferAttribute(shoreCol, 3), aWall: new THREE.BufferAttribute(wallCol, 3),
+    aYA: shared.coastY[0], aYB: shared.coastY[1],
   };
   // 法線は区の内外をまとめて求める（境目に継ぎ目が出ないように）
   const all = new THREE.BufferGeometry();
@@ -148,10 +150,11 @@ export function buildTerrain(geo, shared, town = null) {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
         attribute float aMask; attribute float aTown; attribute float aFrom; attribute vec3 aShore; attribute vec3 aWall;
-        uniform float uCoast;
+        uniform float uCoast; ${SHAPE_DECL}
         varying float vMask; varying float vTown; varying vec3 vWP; varying vec3 vShore; varying vec3 vWall; varying float vRecl;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-        ${RISE_GLSL}`)
+        ${SHAPE_GLSL}
+        float rise = aFrom > 0.5 ? clamp(uCoast - aFrom + 1.0, 0.0, 1.0) : 1.0;`)
       .replace('#include <fog_vertex>', `#include <fog_vertex>
         vMask = aMask; vTown = aTown; vWP = (modelMatrix * vec4(transformed, 1.0)).xyz;
         vShore = aShore; vWall = aWall; vRecl = step(0.5, aFrom) * rise;`);
@@ -187,10 +190,10 @@ export function buildTerrain(geo, shared, town = null) {
   // 影を作るときも、沈めている埋め立て地は沈めたまま
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depth.onBeforeCompile = (sh) => {
-    sh.uniforms.uCoast = shared.uCoast;
+    sh.uniforms.uCoastMix = shared.uCoastMix;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aFrom; uniform float uCoast;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${RISE_GLSL}`);
+      .replace('#include <common>', `#include <common>\n${SHAPE_DECL}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHAPE_GLSL}`);
   };
   depth.customProgramCacheKey = () => 'terrain-depth';
   // 区の中は影を落とす・受ける。区の外は受けるだけ（外の山の影で目立たせない）
@@ -386,18 +389,23 @@ export function createCoastline(geo, shared) {
   const tex = new THREE.DataTexture(data, nx, ny, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.magFilter = tex.minFilter = THREE.LinearFilter;
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  // 地面の頂点の高さ（段 A・B）。地形の面（buildTerrain）がこの 2 つを頂点の値として使う
+  const coastY = [0, 1].map(() => new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage));
   Object.assign(shared, {
+    coastY,
     uCoast: { value: last }, uCoastMix: { value: 0 }, uCoastTex: { value: tex },
     uCoastGrid: { value: new THREE.Vector4(geo.W / 2, geo.D / 2, geo.dx, geo.dz) },
     uCoastSize: { value: new THREE.Vector2(nx, ny) },
   });
   const put = (s, ch) => {
-    const { seaDist, landDist } = geo.coastShape(s);
+    const { seaDist, landDist, y } = geo.coastShape(s);
     for (let k = 0; k < n; k++) {
       data[k * 4 + ch] = Math.min(255, Math.round(seaDist[k] * 16));
       data[k * 4 + 2 + ch] = Math.min(255, Math.round(landDist[k] * 16));
     }
     tex.needsUpdate = true;
+    coastY[ch].array.set(y);
+    coastY[ch].needsUpdate = true;
   };
 
   // 線は段ごとに作って覚えておく。A・B の2本ずつを重ね、濃さで混ぜる

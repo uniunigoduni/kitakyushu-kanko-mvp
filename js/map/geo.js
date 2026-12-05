@@ -49,6 +49,36 @@ function distanceField(isSource, nx, ny) {
   return d;
 }
 
+// 波打ち際をなめらかにするための値。陸か海か（1/0）を少しぼかし、水ぎわからの距離（マス。陸が正、海が負）に直す。
+// まっすぐな岸では、陸のはしの頂点が +0.5、そのとなりの海の頂点が -0.5 くらいになる（水ぎわは頂点と頂点の真ん中）
+const SOFT_SIGMA = 0.9; // ぼかす幅（マス）
+function softDistance(land, nx, ny) {
+  const n = nx * ny, R = 3;
+  const w = new Float32Array(R * 2 + 1);
+  let sum = 0;
+  for (let d = -R; d <= R; d++) sum += w[d + R] = Math.exp(-d * d / (2 * SOFT_SIGMA * SOFT_SIGMA));
+  for (let d = 0; d < w.length; d++) w[d] /= sum;
+  const b = new Float32Array(n), out = new Float32Array(n);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let v = 0;
+    for (let d = -R; d <= R; d++) v += w[d + R] * land[j * nx + Math.min(nx - 1, Math.max(0, i + d))];
+    b[j * nx + i] = v;
+  }
+  const FAR = SOFT_SIGMA * Math.log(1e4) / 1.702;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let v = 0;
+    for (let d = -R; d <= R; d++) v += w[d + R] * b[Math.min(ny - 1, Math.max(0, j + d)) * nx + i];
+    // ぼかした値 → 距離（正規分布の逆関数を、ロジットで近似する。岸から 1.5 マスくらいまで合う）
+    out[j * nx + i] = v < 1e-4 ? -FAR : v > 1 - 1e-4 ? FAR : SOFT_SIGMA * Math.log(v / (1 - v)) / 1.702;
+  }
+  return out;
+}
+// 水ぎわを通す位置（陸の頂点から海の頂点へ向かう割合）と、海の頂点の深さの幅
+const SOFT_OUT = 0.12;             // 水ぎわを海のほうへ寄せる幅（マス）
+const SOFT_T = [0.12, 0.92];
+const SOFT_DEPTH = [0.08, 2.5];
+const smooth01 = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
 export class Geo {
   constructor(meta, buf, coast = null) {
     const { nx, ny } = meta;
@@ -119,15 +149,45 @@ export class Geo {
     for (let i = 1; i < this.coastYears.length; i++) if (this.coastYears[i] <= year) s = i;
     return s;
   }
-  // 段 s の陸の形：海のマスから陸まで・陸のマスから海までの距離と、頂点の高さ（初めて使うときに作って覚えておく）
+  // 段 s の陸の形：海のマスから陸まで・陸のマスから海までの距離と、頂点の高さ（初めて使うときに作って覚えておく）。
+  // 陸か海かは 60 m のマスで決まるので、そのままだと波打ち際がマスの角のとおりにぎざぎざになる。
+  // 陸の頂点の高さは変えず、陸のとなりの海の頂点の深さを変えて、水ぎわ（高さ 0 の線）がなめらかな線を通るようにする
   coastShape(s) {
     let c = this.shapes.get(s);
     if (c) return c;
-    const { nx, ny } = this;
-    const on = (k) => this.coastStep[k] <= s;
+    const { nx, ny } = this, n = nx * ny;
+    const on = new Uint8Array(n); // この段で陸の頂点
     const y = this.y.slice();
-    for (let k = 0; k < y.length; k++) if (this.land[k] && !on(k)) y[k] = SUNK;
-    c = { seaDist: distanceField(on, nx, ny), landDist: distanceField((k) => !on(k), nx, ny), y };
+    for (let k = 0; k < n; k++) {
+      if (this.coastStep[k] <= s) on[k] = 1;
+      else if (this.land[k]) y[k] = SUNK;
+    }
+    const seaDist = distanceField((k) => on[k] === 1, nx, ny), landDist = distanceField((k) => on[k] === 0, nx, ny);
+    const soft = softDistance(on, nx, ny);
+    // 陸にふれる海の頂点（辺でふれる = 1、角だけでふれる = √2）の深さを決める
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      if (on[k] || seaDist[k] > 1.5) continue;
+      // となりの陸の頂点ごとに、水ぎわを通したい位置 t から深さを出して、ならす（かけ算の平均）
+      const sb = Math.min(soft[k], -0.05), edge = seaDist[k] < 1.2;
+      let sum = 0, cnt = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        if ((di !== 0 && dj !== 0) === edge || (di === 0 && dj === 0)) continue;
+        const ii = i + di, jj = j + dj;
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || !on[jj * nx + ii]) continue;
+        const sa = Math.max(soft[jj * nx + ii], 0.05);
+        const t = Math.min(SOFT_T[1], Math.max(SOFT_T[0], (sa + SOFT_OUT) / (sa - sb)));
+        sum += Math.log(y[jj * nx + ii] * (1 - t) / t); cnt++;
+      }
+      if (cnt) y[k] = -Math.min(SOFT_DEPTH[1], Math.max(SOFT_DEPTH[0], Math.exp(sum / cnt)));
+    }
+    // 距離も、岸の近く（2 マスくらいまで）はなめらかな値にする。波の泡と砂浜の帯が、水ぎわと同じ線に沿う
+    for (let k = 0; k < n; k++) {
+      const sea = Math.max(0, 0.5 - soft[k]), land = Math.max(0, 0.5 + soft[k]);
+      if (on[k]) { seaDist[k] = sea; landDist[k] = land + (landDist[k] - land) * smooth01(1.5, 2.5, landDist[k]); }
+      else { landDist[k] = land; seaDist[k] = sea + (seaDist[k] - sea) * smooth01(1.5, 2.5, seaDist[k]); }
+    }
+    c = { seaDist, landDist, y };
     this.shapes.set(s, c);
     return c;
   }
