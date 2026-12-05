@@ -209,6 +209,7 @@ function start(world, sites, arData) {
     // 特別な場面を開いていたら、カメラを戻さずにしまう（次の史跡へは、場面に入る前の視点から動かす）
     const left = stage.active ? stage.leave('other') : null;
     const base = left ?? (stage.has(s) ? stage.snapshot() : null);
+    const landYear = world.geo.landYearOf(s.lon, s.lat); // 埋め立て地なら、陸になった年
     if (isToday(s, app.era)) {
       // 現代の地図の一押しの史跡：その場所へ寄りながら、年を数えてその年までさかのぼる
       deselect();
@@ -217,12 +218,13 @@ function start(world, sites, arData) {
       world.view(viewFor(s, undefined, base));
       if (!(await travel.go(s, clamp(yearToT(s.year + 0.5), e.t0 + m, e.t1 - m)))) return;
       from = 'travel';
-    } else if (!s.eras.includes(app.era.id)) {
-      // その史跡の時代へ移ってから開く（広告は今年へ）
+    } else if (!s.eras.includes(app.era.id) || app.year < landYear) {
+      // その史跡の時代へ移ってから開く（広告は今年へ）。埋め立て地の史跡は、そこがまだ海の年なら、陸になったあとの年へ移る
       deselect();
       const e = eraOfSite(s);
       const pad = (e.t1 - e.t0) * 0.08;
-      if (!(await animateT(s.ad ? T_NOW : clamp(yearToT(s.year), e.t0 + pad, e.t1 - pad)))) return;
+      const t = Math.max(clamp(yearToT(s.year), e.t0 + pad, e.t1 - pad), landYear > -1e4 ? yearToT(landYear + 0.5) : 0);
+      if (!(await animateT(s.ad ? T_NOW : t))) return;
     }
     app.selected = s;
     app.emit('select', s);
@@ -284,6 +286,11 @@ function start(world, sites, arData) {
   app.on('select', (s) => { if (s.pano) ar.preload(s.pano).catch(() => {}); });
   // 現代の道は現代の地図にだけ出す（年を動かしている途中では出さず、着いて少し待ってから）
   app.on('era', (era) => world.setRoads(era.id === 'now'));
+  // 埋め立て地の史跡を開いたまま、そこがまだ海の年へ戻したら、閉じる（ピンも消えるので）
+  app.on('t', () => {
+    const s = app.selected;
+    if (s && app.year < world.geo.landYearOf(s.lon, s.lat)) deselect();
+  });
   createBand(app, sites.filter((s) => !s.dummy && !s.ad)); // ダミーのピンと広告は一覧に出さない（観光地は現代の欄に番号の順で並ぶ）
   createTimeline(app, { major, detail });
   createFlavor(app);

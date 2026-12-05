@@ -2,7 +2,7 @@
 
 uv run --with numpy --with pillow python tools/build_dummy_pins.py
 - 地図に寄ると出てくる小さいピンの見本。実在の史跡ではないので、名前に「（ダミー）」を付け、吹き出しにもそう書く。
-- 置く場所は、その時代に陸で（data/coast.bin）、門司区の中の所。
+- 置く場所は、その時代のはじめの年にもう陸で（data/coast.bin。tools/build_coast.py が作る「陸になった年」）、門司区の中の所。
   海べりのもの（浜・船着き場・倉庫など）は岸から 120 m 以内の低い所、山のもの（山城・砲台など）は標高 60〜260 m、
   ほかは標高 35 m 未満。縄文〜古墳はどこでも、飛鳥〜幕末は浦の集落・宿場の近く、明治から後は町の広がり
   （js/map/geo.js の TOWN_SEEDS・VILLAGES）の中を選びやすくする。
@@ -88,7 +88,8 @@ raw = np.frombuffer(_buf, "<i2", nx * ny).reshape(ny, nx)
 ward = np.frombuffer(_buf, np.uint8, nx * ny, nx * ny * 2).reshape(ny, nx).astype(bool)
 land = raw != -32768
 hgt = np.where(land, np.maximum(0.6, raw / 10), 0.0)
-frm = np.frombuffer(open(os.path.join(DATA, "coast.bin"), "rb").read(), np.uint8).reshape(ny, nx)
+# マスごとの「陸になった年」（-32768＝元からの陸、32767＝海）
+yr = np.frombuffer(open(os.path.join(DATA, "coast.bin"), "rb").read(), "<i2").reshape(ny, nx)
 LON = B["lon0"] + np.arange(nx) / (nx - 1) * (B["lon1"] - B["lon0"])
 LAT = B["lat1"] - np.arange(ny) / (ny - 1) * (B["lat1"] - B["lat0"])
 c = meta["center"]
@@ -115,7 +116,7 @@ town_d = [dist(t["lon"], t["lat"]) for t in TOWNS]
 vil_d = [dist(v["lon"], v["lat"]) for v in VILLAGES]
 out, report = [], []
 for ei, (era, t0, t1) in enumerate(ERAS):
-    land_e = land & (frm <= ei)  # 0＝元からの陸、k＝k 番目の時代から陸、255＝海
+    land_e = land & (yr <= t0)  # その時代のはじめの年に、もう陸の所（時代の途中で埋め立てる所には置かない）
     inner = ~grow(~land_e, 1)    # 岸のぎりぎりは避ける
     near_sea = grow(~land_e, 2) & land_e
     base = inner & ward
@@ -164,7 +165,7 @@ for s in out:
     ei = [k for k, _, _ in ERAS].index(s["eras"][0])
     x, z = to_m(s["lon"], s["lat"])
     j, i = int(np.argmin(np.abs(LAT - s["lat"]))), int(np.argmin(np.abs(LON - s["lon"])))
-    ok_land = land[j, i] and frm[j, i] <= ei and ward[j, i]
+    ok_land = land[j, i] and yr[j, i] <= ERAS[ei][1] and ward[j, i]
     near_real = min((math.hypot(x - to_m(r["lon"], r["lat"])[0], z - to_m(r["lon"], r["lat"])[1])
                      for r in SITES if s["eras"][0] in r["eras"] or (s["eras"][0] == "now" and r.get("pick"))), default=1e9)
     near_dummy = min((math.hypot(x - to_m(o["lon"], o["lat"])[0], z - to_m(o["lon"], o["lat"])[1])
@@ -194,8 +195,8 @@ print(f"data/dummy_pins.json {len(out)} 個")
 try:
     from PIL import Image, ImageDraw
     os.makedirs(PREVIEW, exist_ok=True)
-    for ei, (era, _, _) in enumerate(ERAS):
-        land_e = land & (frm <= ei)
+    for ei, (era, t0, _) in enumerate(ERAS):
+        land_e = land & (yr <= t0)
         img = np.zeros((ny, nx, 3), np.uint8)
         img[...] = (20, 40, 70)
         img[land_e] = (90, 90, 80)

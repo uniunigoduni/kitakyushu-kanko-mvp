@@ -69,6 +69,8 @@ export function createPins(app, world, sites) {
     obj.renderOrder = 10 - tier; // 大事なピンほど上に重ねる
     world.pinScene.add(obj);
     const p = { s, g: geomOf(s), el, hit, head, label, obj, tier, n: pins.size, show: showUnder(s), name: nameUnder(s), on: false, today: false, state: '', w: 0, offTimer: 0 };
+    // 埋め立て地のピンは、そこが陸になった年から出す（元からの陸と海の上は -1e5）
+    p.landYear = world.geo.landYearOf(s.lon, s.lat);
     // 大事なピン（頭を先に置く）：最大レベル・注目・一押し・特別演出・写真の枠・広告・観光地
     p.major = !s.dummy && (s.level >= 3 || !!s.featured || !!s.special || !!s.scenes || !!s.pick || !!s.ad || !!s.spot);
     p.forced = false; p.left = false; p.q = { x: 0, y: 0 };
@@ -156,7 +158,8 @@ export function createPins(app, world, sites) {
   function turn(p, era) {
     const today = isToday(p.s, era) && !merged.has(p.s.id);
     if (today !== p.today) setToday(p, today);
-    const on = p.s.eras.includes(era.id) || today;
+    // その時代のピン。ただし埋め立て地のピンは、そこが陸になる年までは出さない
+    const on = (p.s.eras.includes(era.id) && !(app.year < p.landYear)) || today;
     if (on === p.on) return;
     p.on = on;
     clearTimeout(p.offTimer);
@@ -490,7 +493,25 @@ export function createPins(app, world, sites) {
     // 題字と同じく地名・ピンの書体も変わるので、大きさを測り直す
     if (prev?.font !== era.font) remeasure();
   });
-  app.on('t', () => schedule(600)); // 時代が決まって 0.6 秒たったら引く
+  // 埋め立て地のピンは時代の途中で出入りするので、年が動くたびに見直す
+  const reclaimed = [...pins.values()].filter((p) => p.landYear > -1e4);
+  app.on('t', () => {
+    let changed = false;
+    for (const p of reclaimed) {
+      const was = p.on;
+      turn(p, app.era);
+      if (p.on !== was) changed = true;
+    }
+    if (changed) {
+      needMeasure = true;
+      dirty = true;
+      if (travelPin && !travelPin.on) clearTravelPin();
+      const f = featuredOf();
+      if (f !== A.pin) { resetArrow(); A.pin = f; }
+      world.wake();
+    }
+    schedule(600); // 時代が決まって 0.6 秒たったら引く
+  });
   app.on('choose', (s) => {
     const id = app.era?.id === 'now' ? merged.get(s.id) ?? s.id : s.id;
     if (travelPin && travelPin.s.id !== id) clearTravelPin();

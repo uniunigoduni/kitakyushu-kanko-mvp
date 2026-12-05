@@ -376,11 +376,11 @@ function borderSegments(geo, Y) {
   return out;
 }
 
-// 時代の海岸線。陸の形の段（geo.coastEras）を v = 0〜最後 の数で表し、v の整数の段 A と次の段 B を小数部で混ぜて見せる。
+// 時代の海岸線。陸の形の段（geo.coastYears）を v = 0〜最後 の数で表し、v の整数の段 A と次の段 B を小数部で混ぜて見せる。
 // 地形・海のシェーダーが使う uniform（uCoast・uCoastTex など）もここで shared に入れる
 export function createCoastline(geo, shared) {
   const { nx, ny } = geo, n = nx * ny;
-  const last = geo.coastEras.length - 1;
+  const last = geo.coastYears.length - 1;
   // 距離のテクスチャ：R/G = 海のマスから陸まで（段 A/B）、B/A = 陸のマスから海まで（段 A/B）。1マス = 16
   const data = new Uint8Array(n * 4);
   const tex = new THREE.DataTexture(data, nx, ny, THREE.RGBAFormat, THREE.UnsignedByteType);

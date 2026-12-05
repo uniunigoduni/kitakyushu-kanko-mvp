@@ -21,6 +21,9 @@
 //     clip    … CSS セレクター。その要素のまわりだけを撮る（pad に余白のピクセル。書かなければ 16）
 //     quality … JPEG の品質（書かなければ 76）
 // ブラウザの起動の引数は Windows の GPU 向け（--use-angle=d3d11）。ほかの OS では、仕事.json の args に書いて差し替える。
+// GPU のない Linux では ["--ignore-gpu-blocklist", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] で動いた（遅いので、枚数を少なくする）。
+// 1 枚を撮るのに 30 秒より長くかかる所では、仕事.json に "shotTimeout": 120000 のように、待つミリ秒を書く。
+// 入れてあるブラウザを使うときは、環境変数 SHOTS_BROWSER に実行ファイルの場所を書く（書かなければ playwright-core が入れたもの）。
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -69,7 +72,7 @@ const SIZES = {
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
 };
 const report = { base, shots: [], errors: [] };
-const browser = await chromium.launch({ headless: true, args: job.args ?? ['--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-gpu'] });
+const browser = await chromium.launch({ headless: true, executablePath: process.env.SHOTS_BROWSER || undefined, args: job.args ?? ['--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-gpu'] });
 try {
   for (const size of [...new Set(job.shots.map((s) => s.size ?? 'desktop'))]) {
     const ctx = await browser.newContext(SIZES[size]);
@@ -144,7 +147,7 @@ try {
         clip = { x: Math.max(0, b.x - pad), y: Math.max(0, b.y - pad), width: b.width + pad * 2, height: b.height + pad * 2 };
       }
       const file = path.join(outDir, s.name + '.jpg');
-      await page.screenshot({ path: file, type: 'jpeg', quality: s.quality ?? 76, ...(clip ? { clip } : {}) });
+      await page.screenshot({ path: file, type: 'jpeg', quality: s.quality ?? 76, timeout: job.shotTimeout ?? 30000, ...(clip ? { clip } : {}) });
       report.shots.push({ name: s.name, size, loadMs, bytes: fs.statSync(file).size, ...info });
       console.log(`${s.name}  ${info.triangles} tris  ${info.calls} calls  ${info.frameMs} ms/frame  cam ${JSON.stringify(info.cam)}  town ${JSON.stringify(info.town)}`);
     }

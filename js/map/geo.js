@@ -13,7 +13,7 @@ export async function loadGeo(base = 'data/') {
   const [meta, buf, coast] = await Promise.all([
     fetch(base + 'terrain.json').then((r) => r.json()),
     fetch(base + 'terrain.bin').then((r) => r.arrayBuffer()),
-    // 時代ごとの海岸線（埋め立て・干拓の推測。tools/build_coast.py）。読めなければ今の形のまま
+    // 埋め立て・干拓で陸になった年（マスごと。tools/build_coast.py）。読めなければ今の形のまま
     fetch(base + 'coast.bin').then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null),
   ]);
   return new Geo(meta, buf, coast);
@@ -83,22 +83,32 @@ export class Geo {
     this.mojiBox = { x0, x1, z0, z1 };
     this.mojiRings = meta.mojiRings.map((r) => r.map(([mx, mz]) => [mx / UNIT, mz / UNIT]));
 
-    // 埋め立て・干拓：陸のマスが陸になった時代（0 = 元からの陸）。形が変わる時代だけを「段」に並べ、
+    // 埋め立て・干拓：陸のマスが陸になった年。形が変わる年だけを「段」に並べ（coastYears。段 0 = 元からの陸だけ）、
     // coastStep[k] にその段の番号を入れる（海は 255）。段 s の形 = 段 s 以下のマスだけが陸
-    const from = coast?.byteLength === n ? new Uint8Array(coast) : null;
-    const eraOf = (k) => (from && from[k] < ERAS.length ? from[k] : 0);
-    const used = new Set([0]);
-    for (let k = 0; k < n; k++) if (this.land[k]) used.add(eraOf(k));
-    this.coastEras = [...used].sort((a, b) => a - b);
-    const stepOf = new Uint8Array(ERAS.length);
-    this.coastEras.forEach((e, s) => { stepOf[e] = s; });
+    const NAT = -32768; // 元からの陸
+    let yearOf = () => NAT;
+    if (coast?.byteLength === n * 2) {
+      // マスごとに 2 バイトの年（-32768 = 元からの陸、32767 = 海）
+      const view = new DataView(coast);
+      yearOf = (k) => { const y = view.getInt16(k * 2, true); return y === 32767 ? NAT : y; };
+    } else if (coast?.byteLength === n) {
+      // 前の形：マスごとに 1 バイトの時代の番号（0 = 元からの陸）。その時代のはじめの年に読みかえる
+      const from = new Uint8Array(coast);
+      yearOf = (k) => (from[k] > 0 && from[k] < ERAS.length ? ERAS[from[k]].start : NAT);
+    }
+    const used = new Set();
+    for (let k = 0; k < n; k++) if (this.land[k] && yearOf(k) !== NAT) used.add(yearOf(k));
+    // 段の番号は 1 バイトで持つ（255 は海）。年の数が多すぎるファイルは読まない
+    if (used.size > 200) { used.clear(); yearOf = () => NAT; }
+    this.coastYears = [-Infinity, ...[...used].sort((a, b) => a - b)];
+    const stepOf = new Map(this.coastYears.map((y, s) => [y, s]));
     this.coastStep = new Uint8Array(n).fill(255);
     this.landYear = new Float32Array(n).fill(-1e5); // 陸になった年（元からの陸と海は -1e5）
     for (let k = 0; k < n; k++) {
       if (!this.land[k]) continue;
-      const e = eraOf(k);
-      this.coastStep[k] = stepOf[e];
-      if (e) this.landYear[k] = ERAS[e].start;
+      const y = yearOf(k);
+      this.coastStep[k] = y === NAT ? 0 : stepOf.get(y);
+      if (y !== NAT) this.landYear[k] = y;
     }
     this.shapes = new Map();
   }
@@ -106,7 +116,7 @@ export class Geo {
   // その年の海岸線の段
   coastStepAt(year) {
     let s = 0;
-    for (let i = 1; i < this.coastEras.length; i++) if (ERAS[this.coastEras[i]].start <= year) s = i;
+    for (let i = 1; i < this.coastYears.length; i++) if (this.coastYears[i] <= year) s = i;
     return s;
   }
   // 段 s の陸の形：海のマスから陸まで・陸のマスから海までの距離と、頂点の高さ（初めて使うときに作って覚えておく）
@@ -123,6 +133,8 @@ export class Geo {
   }
   // その地点が陸になった年（元からの陸は -1e5）
   landYearAt(x, z) { const k = this.index(x, z); return k < 0 ? -1e5 : this.landYear[k]; }
+  // 同じことを、経度・緯度で
+  landYearOf(lon, lat) { const [x, z] = this.toXZ(lon, lat); return this.landYearAt(x, z); }
 
   toXZ(lon, lat) {
     const c = this.meta.center;

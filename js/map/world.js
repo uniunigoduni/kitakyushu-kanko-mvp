@@ -396,7 +396,8 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   }
   function stepCoast(dt) {
     if (coast.v === coast.to && coast.vel === 0) return;
-    const T = 0.3, maxChange = 3; // T 秒ほどで追いつく。遠いときは 1 秒あたり 10 段くらいまで
+    // T 秒ほどで追いつく。遠いときは 1 秒あたり 10 段くらいまで（段が多いときは、はしからはしまで 1 秒ほどで着く速さまで）
+    const T = 0.3, maxChange = Math.max(3, (coastline.steps - 1) * 0.35);
     const w = 2 / T, x = w * dt, ex = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
     const change = clamp(coast.v - coast.to, -maxChange, maxChange);
     const tmp = (coast.vel + w * change) * dt;
