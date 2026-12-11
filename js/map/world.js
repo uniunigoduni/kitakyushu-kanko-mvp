@@ -606,57 +606,30 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     if (!on) { last = performance.now(); wake(); }
   }
 
-  // ---------- 特別な場面の間は、地図の操作を場面に渡す ----------
-  // カメラは場面が動かす。ドラッグしたら 'pan'、ホイール・2本指・＋／−なら 'zoom' を1回だけ知らせる。
-  // 知らせたあとも、場面が手放すまで（戻る動きの間）は操作を止めておく（トラックパッドの惰性で地図が動かないように）
-  let guard = null;
-  function takeover(onInput) {
-    guard?.end();
-    const el = renderer.domElement, ac = new AbortController(), on = { signal: ac.signal };
-    const g = { fired: false, pts: new Map(), pinch: null };
-    const fire = (kind) => { if (g.fired) return; g.fired = true; onInput(kind); };
-    const pinchOf = () => {
-      const [a, b] = [...g.pts.values()];
-      return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    };
-    controls.enabled = false;
-    // camera-controls は止めると touch-action を空に戻すので、スマホで画面ごと動かないように付け直す
-    el.style.touchAction = 'none';
-    // 地図とピン・地名の上のホイールは、地図の窓で先に受け止める（吹き出しの中を流すホイールはそのまま）
-    const onMap = (t) => t === el || pinRenderer.domElement.contains(t) || labelRenderer.domElement.contains(t);
-    container.addEventListener('wheel', (e) => {
-      if (!onMap(e.target)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      fire('zoom');
-    }, { ...on, capture: true, passive: false });
-    el.addEventListener('pointerdown', (e) => {
-      g.pts.set(e.pointerId, { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY });
-      g.pinch = g.pts.size === 2 ? pinchOf() : null;
-    }, on);
-    addEventListener('pointermove', (e) => {
-      const p = g.pts.get(e.pointerId);
-      if (!p) return;
-      p.x = e.clientX; p.y = e.clientY;
-      if (g.pts.size === 1) { if (Math.hypot(p.x - p.x0, p.y - p.y0) > 6) fire('pan'); return; }
-      if (!g.pinch) return;
-      // 2本指：指の間が開いた・閉じたなら寄り引き、2本そろって動いたなら移動
-      const q = pinchOf();
-      if (Math.abs(q.d - g.pinch.d) > 14) fire('zoom');
-      else if (Math.hypot(q.x - g.pinch.x, q.y - g.pinch.y) > 14) fire('pan');
-    }, on);
-    const up = (e) => { g.pts.delete(e.pointerId); g.pinch = null; };
-    addEventListener('pointerup', up, on);
-    addEventListener('pointercancel', up, on);
-    g.input = fire;
-    g.end = () => {
-      if (guard !== g) return;
-      ac.abort();
-      guard = null;
-      controls.enabled = true;
-    };
-    guard = g;
-    return g.end;
+  // ---------- 人が地図を動かしたことを、特別な場面に知らせる ----------
+  // 特別な場面はカメラを自分で動かすが、地図はいつでも人が動かせる。場面はこの知らせを聞いて、カメラを人に渡す。
+  // f(kind)：'down' 指やボタンが地図に下りた／'move' ドラッグ・ホイール・2本指・＋／−で地図が動く／'up' 指がみな離れた。
+  // 'down' と、ホイール・＋／−の 'move' は、その動きを当てはめる前に知らせる（場面が、動いている途中のカメラを先に止められるように）
+  const userHooks = new Set();
+  let lastUser = -Infinity;
+  function user(kind) {
+    lastUser = performance.now();
+    for (const f of userHooks) f(kind);
+  }
+  // 人が地図にさわっている間と、最後にさわってから sec 秒たつまでは true
+  const userBusy = (sec = 0) => controls.currentAction !== A.NONE || performance.now() - lastUser < sec * 1000;
+  // カメラを、動いている途中でも、いま映している所で止める（行き先 = いま）。
+  // 特別な場面の構図は、注視点を海面や地面より下・上に置くことがある。そのまま人がドラッグ・寄り引きを始めると、
+  // 注視点が動ける範囲の中へ跳んだり、カーソルの下の地面が流れたりするので、同じ視線の上で高さ y の面へ移しておく（映る絵は変わらない）
+  const _hp = new THREE.Vector3(), _ht = new THREE.Vector3();
+  function hold(y = 0) {
+    const p = controls.getPosition(_hp, false), t = controls.getTarget(_ht, false);
+    if (p.y - y > 1 && p.y - t.y > 1e-3) t.lerp(p, (y - t.y) / (p.y - t.y));
+    controls.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, false);
+    // 止める前の勢いを残さない（残すと、このあとの寄り引きが、止める前に動いていた向きへ少し流れる）
+    controls._targetVelocity?.set(0, 0, 0);
+    for (const k of ['_thetaVelocity', '_phiVelocity', '_radiusVelocity']) if (controls[k]) controls[k].value = 0;
+    wake();
   }
   // 場面の小物を、地図に入れる前に組み立てておく（入れた瞬間に止まらないように）
   async function precompile(obj) {
@@ -680,7 +653,26 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     wake();
   }
 
-  controls.addEventListener('controlstart', () => { atHome = false; wake(); });
+  // 指やボタンが下りてからの動きが TAP px より小さい間は、押しただけのときのぶれとみて「動かした」に数えない
+  const TAP = 4;
+  let tap = null;
+  const onePointer = () => { const a = controls._activePointers; return a?.length === 1 ? a[0] : null; };
+  controls.addEventListener('controlstart', () => {
+    atHome = false;
+    wake();
+    const p = onePointer();
+    tap = p ? { x: p.clientX, y: p.clientY } : null;
+    user('down');
+  });
+  controls.addEventListener('control', () => {
+    if (tap) {
+      const p = onePointer();
+      if (p && Math.hypot(p.clientX - tap.x, p.clientY - tap.y) < TAP) return;
+      tap = null;
+    }
+    user('move');
+  });
+  controls.addEventListener('controlend', () => { tap = null; user('up'); });
   controls.addEventListener('rest', () => updateShadow(performance.now(), true));
   renderer.domElement.addEventListener('wheel', () => { atHome = false; }, { passive: true });
 
@@ -712,16 +704,19 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   // ボタンで寄る・引く（k < 1 で寄る）。続けて押したときは、動いている途中でも行き先の距離から数える
   const _sph = new THREE.Spherical();
   function zoom(k, smooth = true) {
-    if (guard) { guard.input('zoom'); return Promise.resolve(); }
+    user('move');
     atHome = false;
     wake();
     const r = controls.getSpherical(_sph).radius;
-    if (k < 1) k = clearK(controls.getPosition(_c0), controls.getTarget(_t0), Math.max(k, controls.minDistance / r));
+    if (k < 1) {
+      // 特別な場面の構図は、いちばん寄った近さより近いことがある。そこからは、それより寄らない（近さの端へ引き戻さない）
+      if (r <= controls.minDistance) return Promise.resolve();
+      k = clearK(controls.getPosition(_c0), controls.getTarget(_t0), Math.max(k, controls.minDistance / r));
+    }
     return controls.dollyTo(r * k, smooth);
   }
   // その向きにまだ動けるか（行き先が近さ・遠さの端に着いていたら false。寄る向きは、山にぶつかるときも false）
   function canZoom(k) {
-    if (guard) return true;
     const r = controls.getSpherical(_sph).radius;
     if (k >= 1) return r < controls.maxDistance - 0.5;
     return r > controls.minDistance + 0.5 && clearK(controls.getPosition(_c0), controls.getTarget(_t0), Math.max(k, controls.minDistance / r)) < 1;
@@ -732,9 +727,11 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   // 山にぶつかるときは、その手前で止める
   const _g0 = new THREE.Vector3();
   controls._dollyInternal = (delta, x, y) => {
+    user('move');
     const s = controls.getSpherical(_sph);
     const r0 = s.radius;
-    const r1 = clamp(r0 * Math.pow(0.95, -delta * controls.dollySpeed), controls.minDistance, controls.maxDistance);
+    // 特別な場面の構図は、近さ・遠さの端の外にあることがある。そこから始めても、端へ跳ばさない
+    const r1 = clamp(r0 * Math.pow(0.95, -delta * controls.dollySpeed), Math.min(controls.minDistance, r0), Math.max(controls.maxDistance, r0));
     if (Math.abs(r1 - r0) < 1e-3) return;
     const t = controls.getTarget(_t0);
     probe.copy(camera);
@@ -776,7 +773,8 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     get home() { return home; }, get quality() { return quality; }, get safe() { return { ...safe }; },
     setYear, settleCoast, setNight, setFx, setSafeArea, focusShadow, setRoads,
     project, toGround, at, view, goHome, zoom, canZoom, wake, pause,
-    glow, takeover, precompile, setHole, setLight, get fx() { return { ...fx }; },
+    glow, precompile, setHole, setLight, get fx() { return { ...fx }; },
+    onUser(f) { userHooks.add(f); return () => userHooks.delete(f); }, userBusy, hold,
     onFrame(f) { hooks.add(f); return () => hooks.delete(f); },
     distance: () => controls.distance,
     // f() は地名を消したい画面上の四角 [x0, y0, x1, y1] の配列を返す

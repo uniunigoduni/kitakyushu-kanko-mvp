@@ -1,7 +1,7 @@
 // 特別な場面：特別なピン（壇ノ浦・門司駅・戦時中の港）を開くと、カメラを決まった斜めの視点へ動かし、
 // その場所だけの模型と光で出来事を見せる。左下の札に、いま起きていることを短く出す。
-// 地図をドラッグしたら場面に入る前の視点へ、寄り引き（ホイール・2本指・＋／−）したら
-// いちばん寄った普通の地図へ、すぐに戻してしまう。
+// 場面は、札を閉じるまで続く。その間も地図は動かせる（ドラッグ・ホイール・2本指・＋／−）。
+// 人が地図を動かしたら、場面のカメラは手を止めて譲り、手が離れてしばらくしてから、次の構図へ移るときに戻ってくる。
 import * as THREE from 'three';
 import { h, historicalName, reducedMotion, smooth } from '../util.js';
 import { rng } from '../map/geo.js';
@@ -13,8 +13,9 @@ const SCENES = { dannoura: () => import('./dannoura.js') };
 const cache = {};
 const load = (k) => (cache[k] ??= SCENES[k]().then((m) => m.default).catch((err) => { delete cache[k]; throw err; }));
 
-const NOTE = '想像をまじえた再現です。地図を動かすと元に戻ります';
+const NOTE = '想像をまじえた再現です';
 const M = 12; // 場面を収める四角の、地図の窓・札からの余白
+const IDLE = 3; // 人が地図を動かしたあと、場面のカメラが次の構図へ移るのを待つ秒数
 const KEYS = ['night', 'bloom', 'threshold', 'tilt'];
 
 export function createStage(app, world, pins, popup) {
@@ -118,6 +119,7 @@ export function createStage(app, world, pins, popup) {
   }
   // 場面の中の時刻（繰り返す場面は巻き戻し、そうでない場面は終わりで止まる）。動きを減らす設定では、止めて見せる 1 コマの時刻
   const sceneT = (c) => (reducedMotion() ? c.def.still ?? c.def.duration : c.def.loop ? c.t % c.def.duration : Math.min(c.t, c.def.duration));
+  const moveTime = (cam) => (cam.move ?? 2.6) / 2.6;
   // time：なめらかに動かすときの、動きの長さの目安（camera-controls の smoothTime。落ち着くまでは、この 2.6 倍ほど）
   function frame(smoothly, time = 0.8) {
     const c = cur;
@@ -256,15 +258,15 @@ export function createStage(app, world, pins, popup) {
       setPointScale(ctx);
       inst.update(t, dt, c.t);
       setCap(c, t);
-      // 次の構図の時刻になったら、ゆっくり移る
+      // 次の構図の時刻になったら、ゆっくり移る。人が地図にさわっている間と、動かして手を離したすぐあとは待つ
       const cam = camAt(c, t);
-      if (cam !== c.cam) { c.cam = cam; frame(true, (cam.move ?? 2.6) / 2.6); }
+      if (cam !== c.cam && !world.userBusy(c.free ? IDLE : 0)) { c.cam = cam; c.free = false; frame(true, moveTime(cam)); }
       world.wake();
     }));
   }
 
   // ---------- 入る・出る ----------
-  // base：場面に入る前の視点（ドラッグで出たときにここへ戻す）。読み込めなかったときだけ false を返す
+  // base：場面に入る前の視点（札を閉じたときにここへ戻す）。読み込めなかったときだけ false を返す
   async function enter(s, base) {
     const id = ++token;
     base ??= snapshot();
@@ -275,7 +277,7 @@ export function createStage(app, world, pins, popup) {
     }
     if (id !== token || app.selected !== s) return true;
     const rm = reducedMotion();
-    const c = { s, def, base, t: 0, capI: -1, caps: def.captions ?? [], offs: [], cams: [].concat(def.camera(world)), cam: null, inst: null, hole: null, holeOff: null, end: null };
+    const c = { s, def, base, t: 0, capI: -1, caps: def.captions ?? [], offs: [], cams: [].concat(def.camera(world)), cam: null, inst: null, hole: null, holeOff: null, end: null, free: false, held: false };
     c.cam = camAt(c, sceneT(c));
     cur = c;
     body.classList.add('is-stage');
@@ -285,8 +287,20 @@ export function createStage(app, world, pins, popup) {
     // ピンを押したボタンは隠れるので、札のボタンへフォーカスを移す
     if (map.contains(document.activeElement) || document.activeElement === document.body) read.focus({ preventScroll: true });
     controls.smoothTime = rm ? 0 : 0.8;
-    c.end = world.takeover((kind) => { if (cur === c) leave(kind === 'zoom' ? 'zoom' : 'back'); });
     frame(!rm);
+    // 人が地図にさわったら、動いている途中のカメラも止めて、地図を渡す（場面は続ける）。
+    // free：人が地図を動かした（次の構図までカメラはそのまま）／held：さわっただけで、まだ動かしていない
+    c.end = world.onUser((kind) => {
+      if (cur !== c) return;
+      if (kind === 'up') {
+        // さわっただけで動かさなかったときは、止めていたカメラの動きを続ける
+        if (c.held) { c.held = false; frame(!reducedMotion(), moveTime(c.cam)); }
+        return;
+      }
+      if (!c.free && !c.held) { controls.smoothTime = 0.25; world.hold(c.cam.target[1]); }
+      c.held = kind === 'down' && !c.free;
+      if (kind === 'move') c.free = true;
+    });
     envTo(def.look ?? {}, 0.8);
     // 模型に重なる地名は、場面の間だけ持ち上げる
     for (const n in def.lift ?? {}) world.liftLabel(n, def.lift[n]);
@@ -295,13 +309,14 @@ export function createStage(app, world, pins, popup) {
     return true;
   }
 
-  // mode：'back' 入る前の視点へ／'zoom' いちばん寄った普通の地図へ／'other' 別の史跡を開くので、カメラはそのまま
+  // mode：'back' 入る前の視点へ／'other' 別の史跡を開くので、カメラはそのまま
   function leave(mode = 'back') {
     const c = cur;
     if (!c) return null;
     cur = null;
     token++;
     for (const off of c.offs) off();
+    c.end?.();
     c.holeOff?.();
     if (c.inst) removeInst(c.inst);
     for (const n in c.def.lift ?? {}) world.liftLabel(n);
@@ -316,23 +331,18 @@ export function createStage(app, world, pins, popup) {
     syncH();
     const rm = reducedMotion();
     let p = null;
-    if (mode === 'zoom') {
-      const pos = pins.position(c.s.id);
-      controls.smoothTime = 0.45;
-      p = world.view({ target: [pos.x, pos.y, pos.z], distance: controls.minDistance, polar: world.home.polar, azimuth: world.home.azimuth }, !rm);
-    } else if (mode === 'back') {
+    if (mode === 'back') {
       controls.smoothTime = 0.45;
       p = world.view(c.base, !rm);
     } else controls.smoothTime = 0.4;
-    // 戻る動きが終わるまで、地図の操作は止めたまま（ホイールの惰性で、戻った先がずれないように）
+    // 戻る動きが終わったら、動きの長さをいつもの地図のものへ戻す
     let done = false;
-    const release = () => {
+    const settle = () => {
       if (done) return;
       done = true;
-      c.end?.();
       if (!cur) setTimeout(() => { if (!cur) controls.smoothTime = 0.25; }, 400);
     };
-    if (p) { p.then(release, release); setTimeout(release, 1200); } else release();
+    if (p) { p.then(settle, settle); setTimeout(settle, 1200); } else settle();
     if (app.selected === c.s) app.deselect();
     return c.base;
   }
@@ -348,7 +358,8 @@ export function createStage(app, world, pins, popup) {
     c.capI = -1;
     resetLights();
     envTo({ ...BASE, ...(c.def.look ?? {}) }, 0.8); // 場面の途中で変えた光（夕方の色など）も、はじめの色へ戻す
-    c.cam = camAt(c, 0); // 構図も、はじめのものへ
+    c.cam = camAt(c, 0); // 構図も、はじめのものへ（人が地図を動かしていても、カメラを場面へ戻す）
+    c.free = c.held = false;
     frame(true);
     build(c);
   }
@@ -367,6 +378,7 @@ export function createStage(app, world, pins, popup) {
     c.holeOff?.();
     if (c.hole) world.setHole(c.hole);
     c.cam = camAt(c, at(c.t));
+    c.free = c.held = false;
     frame(false);
     tau = 0;
     stepEnv(1);
@@ -375,6 +387,11 @@ export function createStage(app, world, pins, popup) {
   }
 
   // ---------- 解説（いつもの吹き出しの中身を、窓の端に寄せて出す） ----------
+  function refit() {
+    if (!cur) return;
+    cur.free = cur.held = false;
+    frame(!reducedMotion());
+  }
   function openDock() {
     if (!cur || docked) return;
     docked = true;
@@ -382,7 +399,8 @@ export function createStage(app, world, pins, popup) {
     app.overlays.push(overlay);
     card.classList.add('is-under');
     popup.open(cur.s, { dock: true, onClose: () => closeDock() });
-    requestAnimationFrame(() => { syncH(); frame(!reducedMotion()); });
+    // 解説で隠れない所へ場面を収め直す（人が地図を動かしていても、カメラを場面へ戻す）
+    requestAnimationFrame(() => { syncH(); refit(); });
   }
   function closeDock(quiet = false) {
     if (!docked) return;
@@ -394,7 +412,7 @@ export function createStage(app, world, pins, popup) {
     card.classList.remove('is-under');
     if (quiet) return;
     syncH();
-    requestAnimationFrame(() => frame(!reducedMotion()));
+    requestAnimationFrame(refit);
     read.focus({ preventScroll: true });
   }
 
@@ -407,7 +425,8 @@ export function createStage(app, world, pins, popup) {
     // 窓の幅で構図を変える場面があるので、構図を作り直す
     cur.cams = [].concat(cur.def.camera(world));
     cur.cam = camAt(cur, sceneT(cur));
-    frame(false);
+    // 人が地図を動かしている間は、カメラをそのままにしておく
+    if (!cur.free && !cur.held) frame(false);
   }).observe(map);
   // 場面の中身は、地図が落ち着いてから先に読み込んでおく
   setTimeout(() => { for (const k in SCENES) load(k).catch(() => {}); }, 2500);
@@ -418,6 +437,8 @@ export function createStage(app, world, pins, popup) {
     enter, leave, snapshot, seek,
     get active() { return !!cur; },
     get site() { return cur?.s ?? null; },
+    // 確認用：場面が始まってからの秒数（場面の外では null）
+    get time() { return cur ? cur.t : null; },
   };
   app.stage = stage;
   return stage;
