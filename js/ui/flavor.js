@@ -1,5 +1,5 @@
 // 地図の外の「時代の絵」。タイトルの右の空き（地図の窓のすぐ上）に、時代に合わせた絵を出す。
-// 平安〜安土桃山は屏風の金雲、江戸は浮世絵の雲、幕末・明治はゆかりの人物の写真、大正・昭和初期は機関車とその煙、
+// 平安〜安土桃山は屏風の金雲、江戸は浮世絵の雲、幕末・明治は人物の写真、大正・昭和初期は機関車とその煙、
 // 戦時中は戦艦と煙、高度経済成長期・昭和後期は工場の煙突と関門橋（年に合わせて塔が立ち、開通する）。
 // 絵は地図にかぶせない。動きは CSS のアニメーションだけで作る（AR・決済の画面を開いている間は CSS で止める）。
 
@@ -286,9 +286,41 @@ function chimneyScene() {
   };
 }
 
-// ---------- 幕末・明治：ゆかりの人物 ----------
+// ---------- 幕末・明治：人物の写真 ----------
+// 幕末は維新の有名人、明治は門司の港と商いにかかわった人。写真は国立国会図書館「近代日本人の肖像」の画像から
+// 顔のまわりを切り抜いて白黒にそろえたもの（assets/people、132×165px）。使うときは出典を書く決まりなので、写真の下に必ず出す。
+// 時代ごとの組は、その時代をはじめて出すときに作る（出していない組の写真は読み込まない）
+const PEOPLE = {
+  bakumatsu: [['takasugi', '高杉晋作'], ['sakamoto', '坂本龍馬'], ['yamagata', '山県有朋']],
+  meiji: [['shibusawa', '渋沢栄一'], ['asano', '浅野総一郎'], ['idemitsu', '出光佐三']],
+};
+const PEOPLE_CREDIT = '出典：国立国会図書館「近代日本人の肖像」';
+const PEOPLE_MIN = 240; // 3 人と出典が入る幅。これより狭い帯には出さない（写真も読み込まない）
 function portraitScene() {
-  return scene('fl-people');
+  const s = scene('fl-people');
+  const sets = new Map();
+  let want = null, shown = null, tight = true;
+  function make(id) {
+    const set = node('div', 'fl-set');
+    const faces = node('div', 'fl-faces');
+    faces.append(...PEOPLE[id].map(([file, name]) => art(
+      `<figure class="fl-face"><img src="assets/people/${file}.webp" width="44" height="55" alt=""><figcaption>${name}</figcaption></figure>`)));
+    set.append(faces, art(`<p class="fl-credit">${PEOPLE_CREDIT}</p>`));
+    s.stage.append(set);
+    return set;
+  }
+  function apply() {
+    const id = tight ? null : want;
+    if (id === shown) return;
+    shown = id;
+    if (id && !sets.has(id)) { sets.set(id, make(id)); void s.stage.offsetWidth; } // 置いてから is-on を付けて、ふわっと出す
+    for (const [k, set] of sets) set.classList.toggle('is-on', k === id);
+  }
+  return {
+    ...s,
+    layout(w) { tight = w < PEOPLE_MIN; apply(); },
+    update(era) { want = PEOPLE[era?.id] ? era.id : null; apply(); },
+  };
 }
 
 const BUILD = { clouds: cloudScene, portraits: portraitScene, locomotive: trainScene, warships: warScene, chimneys: chimneyScene };

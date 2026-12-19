@@ -733,6 +733,25 @@ button.dt-item { width: 100%; text-align: left; }
 .fl-bridge[data-stage="0"] { display: none; }
 .fl-bridge[data-stage="1"] .br-span { display: none; }
 
+/* 幕末・明治：人物の写真。写真の右に名前を縦書きで置き、下に出典を書く。時代が替わると、組ごとに入れ替わる。
+   帯の左右のぼかしは、はみ出す絵（雲・汽車）のためのもの。写真の組は帯の中に収まるので外す（狭い画面でも 3 人が入る） */
+#flavor .fl-people { -webkit-mask-image: none; mask-image: none; }
+.fl-people .fl-set {
+  position: absolute; right: 14px; bottom: 0;
+  display: flex; flex-direction: column;
+  opacity: 0; transition: opacity 200ms ease;
+}
+.fl-people .fl-set.is-on { opacity: 1; transition: opacity 320ms ease 180ms; } /* 前の組が消えてから出す（顔が重ならないように） */
+.fl-faces { display: flex; gap: 16px; }
+.fl-face { display: flex; gap: 5px; margin: 0; }
+.fl-face img { display: block; width: 44px; height: 55px; outline: 1px solid rgba(255, 255, 255, .62); outline-offset: -1px; }
+.fl-face figcaption {
+  writing-mode: vertical-rl; height: 55px;
+  font-family: var(--serif); font-size: 11px; line-height: 13px; color: rgba(255, 255, 255, .92);
+  text-align: justify; text-align-last: justify; /* 4 文字の名前も 5 文字の名前も、写真の高さいっぱいに割り付ける */
+}
+.fl-credit { margin: 3px 0; font-size: 10px; line-height: 12px; color: rgba(255, 255, 255, .64); white-space: nowrap; }
+
 /* ---------- 読み込み中 ---------- */
 #loading {
   position: fixed;
