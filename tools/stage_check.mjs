@@ -6,6 +6,7 @@
 // playwright-core は今いる場所の node_modules から読む。ブラウザの置き場所は環境変数 PLAYWRIGHT_BROWSERS_PATH）。
 //   node <リポジトリ>/tools/stage_check.mjs <リポジトリ> <出力フォルダ> [desktop|phone]
 //   幅を書かなければ両方を続けて確かめる。1 つの幅で約1分半。
+// 入れてあるブラウザを使うときは、環境変数 SHOTS_BROWSER に実行ファイルの場所を書く（tools/shots.mjs と同じ）。
 // 配信は 127.0.0.1 だけ・キャッシュなしで、この道具の中で立てて、終わったら止める。ブラウザも閉じる。
 // 出力は <出力フォルダ>/<幅>_NN_*.jpg と report.json。画面には PASS／FAIL の行と、
 // 最後に「RESULT pass 通った数 / 全部の数  errors エラーの数」を出す。
@@ -40,7 +41,7 @@ const SIZES = {
 const results = [];
 const errors = [];
 const ok = (size, name, pass, detail) => { results.push({ size, name, pass, detail }); console.log(`${pass ? 'PASS' : 'FAIL'} [${size}] ${name}  ${detail ?? ''}`); };
-const browser = await chromium.launch({ headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const browser = await chromium.launch({ headless: true, executablePath: process.env.SHOTS_BROWSER || undefined, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--use-mock-keychain', '--password-store=basic'] });
 try {
   for (const size of only.split(',')) {
     const ctx = await browser.newContext(SIZES[size]);
