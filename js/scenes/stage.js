@@ -9,7 +9,7 @@ import { yearToT } from '../eras.js';
 
 // 場面の中身は、開いたときに読み込む（史跡の special の値で選ぶ）。
 // 場面ができたものから足していく（dannoura：壇ノ浦・station：門司駅・war：戦時中の港）。ここにない史跡は、いつもの吹き出しで開く
-const SCENES = { dannoura: () => import('./dannoura.js') };
+const SCENES = { dannoura: () => import('./dannoura.js'), station: () => import('./station.js') };
 const cache = {};
 const load = (k) => (cache[k] ??= SCENES[k]().then((m) => m.default).catch((err) => { delete cache[k]; throw err; }));
 
