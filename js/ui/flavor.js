@@ -83,11 +83,21 @@ function goldCloud(len, hgt, seed) {
   return art(`<svg class="fl-band" viewBox="0 ${f1(y0)} ${len} ${f1(vh)}" width="${len}" height="${f1(vh)}" style="margin-top:${f1(y0)}px">
     <path class="fl-band-body" d="${d}"/><g class="fl-dust">${dust}${leaf}</g></svg>`);
 }
-// 浮世絵の霞（すやり霞）。細い帯を少しずつずらして重ね、下ほど濃くぼかす
-function kasumi(rows) {
-  const len = Math.max(...rows.map(([x, , w]) => x + w)), hgt = Math.max(...rows.map(([, y, , h]) => y + h));
-  return art(`<svg class="fl-band" viewBox="0 0 ${len} ${hgt}" width="${len}" height="${hgt}">
-    ${rows.map(([x, y, w, h]) => `<rect class="fl-band-body" x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}"/>`).join('')}</svg>`);
+// 浮世絵の霞（すやり霞）。同じ太さの帯を段にして積み、ひとつの形にまとめて塗る（下ほど濃くぼかす）。
+// 帯の端は丸く、段の境のくぼみも丸めてつなぐ。rows は上の段から [左端, 右端]。となりの段との端の差は、帯の太さ以上にする
+function kasumi(rows, h) {
+  const r = h / 2, arc = (cw, x, y) => `A${r} ${r} 0 0 ${cw} ${x} ${y}`;
+  let d = `M${rows[0][0] + r} 0`;
+  rows.forEach(([, x], i) => { // 右の端を、上の段から下の段へ
+    const y = i * h, up = rows[i - 1]?.[1] > x, down = rows[i + 1]?.[1] > x;
+    d += `H${up ? x + r : x - r}${arc(up ? 0 : 1, x, y + r)}${arc(down ? 0 : 1, down ? x + r : x - r, y + h)}`;
+  });
+  for (let i = rows.length - 1; i >= 0; i--) { // 左の端を、下の段から上の段へ
+    const x = rows[i][0], y = i * h, down = rows[i + 1]?.[0] < x, up = rows[i - 1]?.[0] < x;
+    d += `H${down ? x - r : x + r}${arc(down ? 0 : 1, x, y + r)}${arc(up ? 0 : 1, up ? x - r : x + r, y)}`;
+  }
+  const len = Math.max(...rows.map(([, x]) => x)), hgt = rows.length * h;
+  return art(`<svg class="fl-band" viewBox="0 0 ${len} ${hgt}" width="${len}" height="${hgt}"><path class="fl-band-body" d="${d}Z"/></svg>`);
 }
 // 金の色と、江戸の霞の色（時代の差し色で、下ほど濃い）
 const CLOUD_DEFS = `<svg class="fl-defs" width="0" height="0" aria-hidden="true"><defs>
@@ -103,10 +113,10 @@ const GOLD = [
   [800, 22, 200, 12, 10, 27],
 ];
 const MIST = [
-  // right, top, 帯 [x, y, 幅, 高さ]…, 揺れ幅, 周期（秒）
-  [20, 30, [[0, 6, 300, 8], [60, 0, 170, 8]], 12, 28],
-  [300, 50, [[0, 5, 280, 7], [120, 0, 120, 7]], 16, 33],
-  [560, 24, [[30, 0, 160, 7], [0, 5, 250, 8]], 10, 25],
+  // right, top, 帯の太さ, 段 [左端, 右端]…（上の段から）, 揺れ幅, 周期（秒）
+  [20, 22, 7, [[96, 250], [0, 330], [40, 210]], 12, 28],
+  [300, 49, 6, [[0, 190], [50, 300]], 16, 33],
+  [560, 20, 6, [[60, 200], [20, 270], [0, 160]], 10, 25],
 ];
 function cloudScene() {
   const s = scene('fl-clouds');
@@ -117,7 +127,7 @@ function cloudScene() {
   const gold = node('div', 'fl-gold');
   gold.append(...GOLD.map(([right, top, len, hgt, amp, dur], i) => place(goldCloud(len, hgt, 17 + i * 31), right, top, amp, dur, i)));
   const mist = node('div', 'fl-mist');
-  mist.append(...MIST.map(([right, top, rows, amp, dur], i) => place(kasumi(rows), right, top, amp, dur, i)));
+  mist.append(...MIST.map(([right, top, h, rows, amp, dur], i) => place(kasumi(rows, h), right, top, amp, dur, i)));
   s.stage.append(art(CLOUD_DEFS), node('div', 'fl-sky'), gold, mist);
   return {
     ...s,
@@ -131,6 +141,7 @@ function cloudScene() {
 const TRAIN_W = 344;
 const TRAIN_V = 62; // 進む速さ（px/秒）
 const LIFE = 2.6;   // 煙の玉が消えるまで（秒）
+const ROOT = 0.6;   // 煙突の口のすぐ上をつなぐ小さな玉が消えるまで（秒）
 const coach = (x) => `<g transform="translate(${x} 0)">
   <path d="M158 40V16Q158 13 162 12.5L168 12V9H238V12L244 12.5Q248 13 248 16V40Z"/>
   <rect x="158" y="39" width="90" height="2"/><rect x="152" y="36" width="6" height="2"/>
@@ -152,7 +163,13 @@ function trainScene() {
   const s = scene('fl-train');
   const run = node('div', 'fl-run');
   // 煙は機関車といっしょに動く箱の中にあるので、進む速さぶん後ろへ流して、空気の中に残るように見せる
-  run.append(art(TRAIN_SVG), source({ left: '20px', top: '6px' }, smoke(16, { life: LIFE, dx: (TRAIN_V + 12) * LIFE, dy: -24, s0: 0.34, s1: 2.7, o: 0.6, seed: 3 })));
+  const flow = TRAIN_V + 12; // 煙が機関車から後ろへ離れていく速さ（px/秒）
+  // 口のすぐ上は、出たての玉が小さくて玉と玉の間があく。寿命の短い小さな玉を細かく足して、口から切れ目なくつなぐ。
+  // この玉は煙突の中（口より少し下・少し前）から出し、機関車の絵の下に敷く（煙突の口から出てくるように見える）
+  run.append(
+    source({ left: '17.5px', top: '7.5px' }, smoke(12, { life: ROOT, dx: flow * ROOT, dy: -12, s0: 0.5, s1: 1.3, o: 0.55, size: 9, seed: 5 })),
+    art(TRAIN_SVG),
+    source({ left: '20px', top: '6px' }, smoke(16, { life: LIFE, dx: flow * LIFE, dy: -24, s0: 0.34, s1: 2.7, o: 0.6, seed: 3 })));
   s.stage.append(node('div', 'fl-glow'), node('div', 'fl-rail'), run);
   let latest = 0, planned = -1;
   // 走る道のり：右の外から、左の外へ。左端は少し余らせ、題字の幅が少し変わっても途中で消えて見えないようにする
@@ -198,14 +215,16 @@ const DESTROYER = `<svg class="fl-art" viewBox="0 0 120 34" width="120" height="
   <rect x="74" y="21" width="16" height="6"/><rect x="96" y="21" width="8" height="6" rx="1"/><rect x="103" y="22.6" width="8" height="1.2"/></svg>`;
 function warScene() {
   const s = scene('fl-war');
-  // 水平線の向こうから上がる黒い煙。根もとは火の明かりでゆらぎ、上は風で右へ流れる
-  const column = (right, k, seed) => source({ right: px(right), bottom: '0px' }, node('i', 'fl-fire', { '--delay': `${-seed * 0.7}s`, '--k': k }),
-    smoke(18, { life: 8 * k, dx: 92 * k, dy: -82 * k, s0: 0.75, s1: 3.8, o: 0.9, size: 20 * k, seed }));
+  // 水平線の向こうから上がる黒い煙。上がるにつれて茶色がかった灰色に移り（黒い空の上でも見えるように）、風で右へ流れる。
+  // 根もとの後ろでは火の明かりがゆらぎ、煙の根もとがその明かりを背にした影になる
+  const column = (right, k, seed) => source({ right: px(right), bottom: '0px' },
+    node('i', 'fl-fire', { '--delay': `${-seed * 0.7}s`, '--k': k }),
+    smoke(18, { life: 8 * k, dx: 92 * k, dy: -82 * k, s0: 0.75, s1: 3.8, o: 0.9, size: 20 * k, cls: 'is-col', seed }));
   // 艦の煙突から流れる煙
   const ship = (markup, w, hgt, right, scale, funnels, seed) => {
     const e = node('div', 'fl-ship', { right: px(right), bottom: '0px', width: px(w), height: px(hgt), scale });
     e.append(art(markup), ...funnels.map(([x, y], i) => source({ left: px(x), top: px(y) },
-      smoke(8, { life: 4.4, dx: 54, dy: -14, s0: 0.3, s1: 2.2, o: 0.62, size: 10, cls: 'is-light', seed: seed + i }))));
+      smoke(10, { life: 4.4, dx: 54, dy: -14, s0: 0.45, s1: 2.2, o: 0.66, size: 10, cls: 'is-light', seed: seed + i }))));
     return e;
   };
   // 艦と艦のすき間に煙の柱を立てる（艦の真後ろに立てると、艦から光が出ているように見える）

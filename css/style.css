@@ -670,7 +670,7 @@ button.dt-item { width: 100%; text-align: left; }
 .fl-art { position: absolute; left: 0; top: 0; display: block; overflow: visible; }
 .fl-src { position: absolute; width: 0; height: 0; }
 /* AR・決済の画面を開いている間は止める */
-#app[inert] #flavor * { animation-play-state: paused !important; }
+#app[inert] #flavor *, #app[inert] #flavor *::after { animation-play-state: paused !important; }
 
 /* 煙の玉：横は一定の速さで流れ、縦は上がりながら広がって消える */
 .fl-puff {
@@ -690,7 +690,7 @@ button.dt-item { width: 100%; text-align: left; }
 .fl-defs { position: absolute; }
 .fl-gold .fl-band-body { fill: url(#fl-gold); stroke: #7d5f2c; stroke-width: .6; }
 .fl-dust { fill: #f7e3a8; fill-opacity: .85; }
-.fl-mist-0 { stop-color: var(--era-accent); stop-opacity: .1; }
+.fl-mist-0 { stop-color: var(--era-accent); stop-opacity: .3; }
 .fl-mist-1 { stop-color: var(--era-accent); stop-opacity: .78; }
 .fl-mist .fl-band-body { fill: url(#fl-mist); }
 .fl-clouds .fl-mist, .fl-clouds.is-ukiyoe .fl-gold { display: none; }
@@ -708,13 +708,24 @@ button.dt-item { width: 100%; text-align: left; }
 
 /* 戦時中：戦艦と、水平線の向こうから上がる煙 */
 .fl-war .fl-glow { background: linear-gradient(to top, rgba(201, 190, 148, .74), rgba(168, 122, 84, .5) 34%, rgba(142, 101, 74, .24) 66%, rgba(75, 78, 61, .08)); }
-.fl-war { --puff: rgba(30, 28, 23, .92); }
-.fl-war .is-light { --puff: rgba(44, 42, 35, .82); }
+.fl-war { --puff: rgba(30, 28, 23, .92); --lit: rgba(122, 101, 80, .9); }
+.fl-war .is-light { --puff: rgba(150, 136, 116, .78); }
+/* 煙の柱の玉は、上がるにつれて黒から茶色がかった灰色へ移る（同じ形の玉を上に重ねて、濃さだけを変える）。
+   低いところは水平線の明かりを背にした影に、高いところは黒い空の上でも見える色になる */
+.fl-war .is-col::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: radial-gradient(closest-side, var(--lit), color-mix(in srgb, var(--lit) 55%, transparent) 45%, transparent);
+  opacity: 0;
+  animation: fl-lit var(--life) linear infinite var(--delay);
+}
+@keyframes fl-lit { 0%, 14% { opacity: 0; } 42%, to { opacity: 1; } }
 .fl-war .fl-art { fill: #121310; }
 .fl-ship { position: absolute; transform-origin: 50% 100%; }
+/* 火の明かり：煙の根もとの後ろで、水平線に沿って広がる（動きを止める設定のときは、明るさを中ほどにして止める） */
 .fl-fire {
-  position: absolute; left: calc(-18px * var(--k, 1)); top: calc(-9px * var(--k, 1)); width: calc(36px * var(--k, 1)); height: calc(14px * var(--k, 1)); border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(214, 138, 82, .8), transparent);
+  position: absolute; left: calc(-44px * var(--k, 1)); top: calc(-17px * var(--k, 1)); width: calc(88px * var(--k, 1)); height: calc(34px * var(--k, 1)); border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(238, 150, 78, .9), rgba(226, 138, 74, .36) 58%, transparent);
+  opacity: .7;
   animation: fl-fire 1.7s ease-in-out infinite alternate var(--delay);
 }
 @keyframes fl-fire { from { opacity: .4; scale: .8 1; } to { opacity: .9; scale: 1.15 1; } }
@@ -1363,7 +1374,7 @@ body.is-stage .map-pins, body.is-stage .arrow-layer { opacity: 0; visibility: hi
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
   /* 時代の絵は、動きの途中で止めた1枚の絵にする */
-  #flavor .fl-puff { animation-duration: var(--life) !important; animation-play-state: paused !important; }
+  #flavor .fl-puff, #flavor .fl-puff::after { animation-duration: var(--life) !important; animation-play-state: paused !important; }
   #flavor .fl-run { animation-duration: var(--run, 20s) !important; animation-play-state: paused !important; }
   #flavor .fl-band { animation-duration: var(--dur) !important; animation-play-state: paused !important; }
   #flavor .fl-glow, #flavor .fl-fire { animation: none !important; }
