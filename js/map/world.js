@@ -625,6 +625,9 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     time += dt;
     shared.uTime.value = time;
     const moved = controls.update(dt);
+    // controls.update の中の lookAt がカメラの行列を作り直すのは、向きを変える前。ここで作り直さないと、このあとのコマごとの処理
+    // （吹き出し・連なりの点線・赤い矢印・地名の出し入れ）は「いまの位置と 1 コマ前の向き」で位置を求め、描くときに置かれるピンとずれる
+    camera.updateMatrixWorld();
     if (moved) { lastMove = now; updateShadow(now); }
     fitNear();
     stepCoast(dt);
@@ -723,14 +726,15 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   renderer.domElement.addEventListener('wheel', () => { atHome = false; }, { passive: true });
 
   // ---------- 視点を動かす ----------
-  function view({ target, distance, polar, azimuth }, smooth = true) {
+  // smooth を省くと、動きを減らす設定の人にはその場で移す（呼ぶ側が渡し忘れても、設定に反して動かない）
+  function view({ target, distance, polar, azimuth }, smooth = !reducedMotion()) {
     atHome = false; // 窓の大きさが変わっても、いつもの視点へ戻さない
     const t = new THREE.Vector3(...(Array.isArray(target) ? target : [target.x, target.y, target.z]));
     placeCamera(probe, t, polar ?? controls.polarAngle, azimuth ?? controls.azimuthAngle, distance ?? controls.distance);
     const p = probe.position;
     return controls.setLookAt(p.x, p.y, p.z, t.x, t.y, t.z, smooth);
   }
-  function goHome(smooth = true) {
+  function goHome(smooth = !reducedMotion()) {
     atHome = true;
     controls.normalizeRotations();
     return controls.setLookAt(...homePosition(), home.target.x, home.target.y, home.target.z, smooth);
@@ -749,7 +753,7 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   }
   // ボタンで寄る・引く（k < 1 で寄る）。続けて押したときは、動いている途中でも行き先の距離から数える
   const _sph = new THREE.Spherical();
-  function zoom(k, smooth = true) {
+  function zoom(k, smooth = !reducedMotion()) {
     user('move');
     atHome = false;
     wake();
@@ -803,6 +807,14 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
   settleCoast();
   controls.setLookAt(...homePosition(), home.target.x, home.target.y, home.target.z, false);
   controls.update(0);
+  // 止まっているところから視点をその場で移したとき（動きを減らす設定の人の移動・窓の大きさを変えたとき）は、camera-controls が
+  // 「止まった」の合図（rest）を出さない（rest は、動くコマが 2 つ続いてから出る）。合図を待っている処理（影の合わせ直し・
+  // ピンの名前と矢印の引き直し・吹き出しの出す側の固定を外す）が抜けないように、rest の無いまま止まったら、ここで出す。
+  // 起動のときの置き直し（すぐ上）は数えないように、ここで聞きはじめる
+  let rested = true;
+  controls.addEventListener('wake', () => { rested = false; });
+  controls.addEventListener('rest', () => { rested = true; });
+  controls.addEventListener('sleep', () => { if (!rested) controls.dispatchEvent({ type: 'rest' }); });
   fitShadowToView();
   renderer.shadowMap.needsUpdate = true;
   // 下書き（線形の色・トーンマップなし）へ描くときと同じ設定でシェーダーを先に組み立てておく

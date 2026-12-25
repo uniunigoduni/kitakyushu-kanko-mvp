@@ -2,6 +2,7 @@
 // 決済した史跡は1時間覚えておき、その間は吹き出しのボタンから、決済を通らずに番号を出す。
 import { h, historicalName, svg, isPaid, setPaid, paidUntil, reducedMotion } from './util.js';
 import { pinLabel } from './ui/pins.js';
+import { startBurst } from './ui/burst.js';
 
 const PHONE = '000-0000-0000'; // ダミーの番号
 const WAIT_MS = 1200;          // 確定を押してから完了までの「処理しています」
@@ -18,8 +19,11 @@ export function createPay(app, world) {
   const appRoot = document.getElementById('app');
   let view = null;
 
-  function open(s) {
+  // ev は、開くボタンを押した click。同じ場所を続けて押した分が、下に来る「決済を確定する」に当たらないようにする。
+  // 確定は取り消せないので、ゆっくり続けて押した分も、この画面が出てから 1 秒は止める
+  function open(s, ev) {
     if (view) return;
+    startBurst(ev, 1000);
     view = show(s, document.activeElement);
   }
 

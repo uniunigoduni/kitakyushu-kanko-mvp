@@ -18,6 +18,7 @@ import { createShare } from './ui/share.js';
 import { createFlavor } from './ui/flavor.js';
 import { createZoom } from './ui/zoom.js';
 import { createStage } from './scenes/stage.js';
+import { inBurst } from './ui/burst.js';
 
 // 現代の今年（小数の誤差で前の年に見えないよう、年の途中に置く）
 const T_NOW = yearToT(NOW_YEAR + 0.5);
@@ -294,6 +295,9 @@ function start(world, sites, arData, themesData) {
       if (c) showChain(c); else world.view(viewFor(s, dist));
       return;
     }
+    // 年を動かしている途中（先に選んだ史跡の時代へ移っている・さかのぼっている）なら、そこで止める。
+    // 止めないと、先の行き先に着いたところでそちらが選ばれ、いま選ぶ史跡が外れる
+    stopAnim();
     // 特別な場面を開いていたら、カメラを戻さずにしまう（次の史跡へは、場面に入る前の視点から動かす）
     const left = stage.active ? stage.leave('other') : null;
     const base = left ?? (stage.has(s) ? stage.snapshot() : null);
@@ -331,8 +335,9 @@ function start(world, sites, arData, themesData) {
     const c = chain && chainView(chain, s, now);
     if (c && (theme || now.distance > c.view.distance * 0.75)) { showChain(c); return; }
     // 地図の上で押したとき（さかのぼってきたときも）は、吹き出しが収まらない場合だけ視点を動かす。
+    // 視点がほかへ動いている途中で押されて、着く先ではそのピンが窓の外へ出るときは、押したピンへ向かう。
     // 連なりを前後にたどるときも、行き先のピンが窓の中ほどに見えていれば動かさない
-    const stay = from === 'map' || from === 'travel' || (from === 'chain' && inView(s, now));
+    const stay = from === 'map' || from === 'travel' ? popup.showsAt(s, now) : from === 'chain' && inView(s, now);
     if (left || !stay || popup.cramped) world.view(viewFor(s, dist, from === 'chain' ? now : left));
   }
   // 一押しの史跡の吹き出しから、年を数えながら現代へ戻る。戻ったら、いまの場所のピンを弾ませる
@@ -359,7 +364,7 @@ function start(world, sites, arData, themesData) {
   const ar = createAR(app, world, arData);
   app.openAR = (s, img) => ar.open(s, img);
   const pay = createPay(app, world);
-  app.openPay = (s) => pay.open(s);
+  app.openPay = (s, ev) => pay.open(s, ev);
   // 会員登録（見た目だけのデモ）。右上のボタンは時代の絵より先に置く（絵はボタンの手前で終わる）
   const account = createAccount(app, world);
   app.openAccount = (type) => account.open(type);
@@ -401,12 +406,13 @@ function start(world, sites, arData, themesData) {
     if (top) top.close();
     else deselect();
   });
-  // 地図の何もないところを押したら（ドラッグでなければ）吹き出しを閉じる。特別な場面の間は何もしない
+  // 地図の何もないところを押したら（ドラッグでなければ）吹き出しを閉じる。特別な場面の間は何もしない。
+  // 前後のボタンを押した場所をそのまま続けて押した分は数えない（吹き出しが移ったあとの地図に当たり、着いた史跡が外れる）
   const canvas = world.renderer.domElement;
   let down = null;
   canvas.addEventListener('pointerdown', (e) => { down = e.button === 0 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
   canvas.addEventListener('pointerup', (e) => {
-    if (down && !stage.active && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4 && performance.now() - down.t < 300) deselect();
+    if (down && !stage.active && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4 && performance.now() - down.t < 300 && !inBurst(e)) deselect();
     down = null;
   });
 

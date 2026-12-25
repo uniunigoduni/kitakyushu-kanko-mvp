@@ -7,6 +7,7 @@ import { h, historicalName, reducedMotion, smooth } from '../util.js';
 import { createChainPager } from '../ui/chainpager.js';
 import { rng } from '../map/geo.js';
 import { yearToT } from '../eras.js';
+import { startBurst } from '../ui/burst.js';
 
 // 場面の中身は、開いたときに読み込む（史跡の special の値で選ぶ）。
 // 場面ができたものから足していく（dannoura：壇ノ浦・station：門司駅・war：戦時中の港）。ここにない史跡は、いつもの吹き出しで開く
@@ -35,7 +36,7 @@ export function createStage(app, world, pins, popup) {
   const capBox = h('div', { class: 'stage-capbox' }, cap);
   const list = h('ol', { class: 'stage-list', hidden: true });
   const dots = h('div', { class: 'stage-dots', 'aria-hidden': 'true' });
-  const read = h('button', { class: 'stage-btn is-main', type: 'button', text: '解説を読む', onclick: () => openDock() });
+  const read = h('button', { class: 'stage-btn is-main', type: 'button', text: '解説を読む', onclick: (ev) => { startBurst(ev); openDock(); } }); // 開くと、押した場所の下に解説のボタンが来る
   const arBtn = h('button', { class: 'stage-btn', type: 'button', text: 'ARで探検', onclick: () => { if (cur) app.openAR(cur.s); } });
   const again = h('button', { class: 'stage-btn', type: 'button', text: 'もう一度', onclick: () => replay() });
   // 連なり（テーマ）に入っている史跡の場面では、連なりの名前と番号、前後の史跡へ移るボタンを出す

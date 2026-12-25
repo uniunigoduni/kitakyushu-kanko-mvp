@@ -34,6 +34,12 @@ export function createZoom(world, popup) {
   ro.observe(el);
   let lift = '';
 
+  // マウスが乗っているか。指で押したときは、離したあとも :hover が残るので数えない
+  // （数えると、吹き出しが戻ってきたあとも上に出たままになり、吹き出しのボタンを隠す）
+  let over = false;
+  el.addEventListener('pointerenter', (e) => { over = e.pointerType !== 'touch'; });
+  el.addEventListener('pointerleave', () => { over = false; });
+
   // disabled にするとフォーカスが外れるので、aria-disabled で押せない見た目にする
   let canIn = null, canOut = null, covered = false;
   world.onFrame(() => {
@@ -43,10 +49,10 @@ export function createZoom(world, popup) {
     if (i !== canIn) { canIn = i; zin.setAttribute('aria-disabled', String(!i)); }
     if (o !== canOut) { canOut = o; zout.setAttribute('aria-disabled', String(!o)); }
     // 吹き出しの下から半分だけのぞくと散らかって見えるので隠す。
-    // ただし押している途中（ポインターが乗っている・キーボードで選んでいる）は、吹き出しの上に出したまま
+    // ただし押している途中（マウスが乗っている・キーボードで選んでいる）は、吹き出しの上に出したまま
     const r = popup.rect;
     const c = !!r && r[0] < box[2] && r[2] > box[0] && r[1] < box[3] && r[3] > box[1]
-      && !el.matches(':hover') && !el.querySelector(':focus-visible');
+      && !over && !el.querySelector(':focus-visible');
     if (c !== covered) { covered = c; el.classList.toggle('is-covered', c); }
   });
   return el;

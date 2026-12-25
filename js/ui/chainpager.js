@@ -1,6 +1,7 @@
 // 史跡の連なり（テーマ）の中を前後にたどる段：「‹ ② 平家の足跡 3／5 ④ ›」。
 // 吹き出しの下と、特別な場面の札の下に出す。getSite は、いま開いている史跡を返す関数
 import { h, historicalName } from '../util.js';
+import { startBurst } from './burst.js';
 
 // 前後のボタンにフォーカスがある状態で押したときの向き。移り終えるまで覚えておく。
 // キーボードで押したときのほか、押すとボタンにフォーカスが移るブラウザではマウスで押したときも入る
@@ -16,6 +17,7 @@ export function createChainPager(app, getSite) {
       const s = getSite(), chain = s && app.themeOf(s);
       const target = chain?.sites[chain.sites.indexOf(s) + direction];
       if (!target) return;
+      startBurst(ev); // 移ると、押した場所の下にほかのボタンや地図が来る
       const mine = keep = document.activeElement === ev.currentTarget ? { direction } : null;
       Promise.resolve(app.selectSite(target.id, { from: 'chain' })).finally(() => { if (keep === mine) keep = null; });
     },

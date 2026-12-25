@@ -5,6 +5,7 @@ import { clamp, h, historicalName, isPaid, paidUntil } from '../util.js';
 import { pinLabel, yearTag } from './pins.js';
 import { adCard } from './ads.js';
 import { createChainPager } from './chainpager.js';
+import { startBurst } from './burst.js';
 
 const M = 8;     // 地図の窓の縁からの余白
 const GAP = 14;  // ピンと吹き出しの間（しっぽの分）
@@ -22,9 +23,11 @@ export function createPopup(app, world, pins) {
   const route = app.sites.filter((s) => s.spot && Number.isFinite(s.n)).sort((a, b) => a.n - b.n);
   const routeButtons = [-1, 1].map((direction) => h('button', {
     class: `popup-route ${direction < 0 ? 'is-prev' : 'is-next'}`, type: 'button', hidden: true,
-    onclick: () => {
+    onclick: (ev) => {
       const i = route.indexOf(cur), target = i < 0 ? null : route[i + direction];
-      if (target) app.selectSite(target.id);
+      if (!target) return;
+      startBurst(ev); // 移ると、押した場所の下にほかのボタンや地図が来る
+      app.selectSite(target.id);
     },
   }, h('i', { class: 'pin-shadow', 'aria-hidden': 'true' }),
   h('i', { class: 'pin-stem', 'aria-hidden': 'true' }),
@@ -41,7 +44,7 @@ export function createPopup(app, world, pins) {
   let trim = 0;     // 横に出すとき、ほかの史跡の番号の丸を隠さないように縮めた高さ（0 は縮めない）
   // 左右にボタンを出す吹き出しは、その分だけピンから離す
   const outsetOf = (s) => (s.spot && matchMedia('(min-width: 761px)').matches ? ROUTE_OUTSET : 0);
-  const P = {};
+  const P = {}, Q = {};
   const last = { x: NaN, y: NaN, W: 0, H: 0 };
   const box = [0, 0, 0, 0]; // 置いた四角 [x0, y0, x1, y1]（地図の窓の中の px）
 
@@ -124,7 +127,7 @@ export function createPopup(app, world, pins) {
     if (s.level < 2) { foot.hidden = true; foot.replaceChildren(); return; }
     const paid = isPaid(s.id);
     const focused = foot.contains(document.activeElement);
-    const btn = h('button', { class: 'btn-primary' + (paid ? ' is-paid' : ''), type: 'button', onclick: () => app.openPay(s), text: paid ? '決済完了済み　電話番号を表示' : 'ガイドとつながる' });
+    const btn = h('button', { class: 'btn-primary' + (paid ? ' is-paid' : ''), type: 'button', onclick: (ev) => app.openPay(s, ev), text: paid ? '決済完了済み　電話番号を表示' : 'ガイドとつながる' });
     foot.hidden = false;
     if (paid) foot.replaceChildren(btn);
     else foot.replaceChildren(btn, h('p', { class: 'popup-guide-note', text: '地元の方が電話で案内します（1時間 1,000円）' }));
@@ -143,6 +146,9 @@ export function createPopup(app, world, pins) {
     last.x = NaN;
   }
 
+  // ピンの足もとが窓の P に映るとき、吹き出しを出せない（ピンの頭が窓の外にある・足もとが窓の下へ出ている）
+  const offWindow = (P, g, W, H) => !P.visible || P.x < 0 || P.x > W || P.y - g.stem < 0 || P.y > H;
+
   function place() {
     if (!cur || el.hidden) return;
     if (dock) {
@@ -160,7 +166,7 @@ export function createPopup(app, world, pins) {
     const g = p.g; // 現代の地図に出した一押しの史跡は、中のピンの大きさ
     const rx = g.w / 2, ry = g.h / 2;
     const hx = P.x, hy = P.y - g.stem;
-    const away = !P.visible || hx < 0 || hx > W || hy < 0 || P.y > H;
+    const away = offWindow(P, g, W, H);
     el.classList.toggle('is-away', away);
     if (away) return;
 
@@ -208,10 +214,9 @@ export function createPopup(app, world, pins) {
     if (sd) wantTimer = setTimeout(() => { want = ''; last.x = NaN; place(); }, 2600);
   }
   // 出しておきたい側を手放すのは、視点が着いて止まったときと、人が地図を動かしたとき。
-  // はじめて収まったときに手放すと、次のコマで収まらなくなったところでほかの側へ移り、着いた先でもそのままになる。
-  // 視点が向きを変えながら動くあいだ、ここで求めるピンの位置は「いまの位置と 1 コマ前の向き」のカメラで計算されて数 px ずれる
-  // （world の loop：controls.update の中の lookAt が行列を作り直すのは向きを変える前で、次に作り直すのは描くとき）。
-  // 収まる限界のすぐ内側で手放すと、このずれで外れる（壇ノ浦の場面から連なりの前後の史跡へ移るときに、まれに起きた）
+  // はじめて収まったときに手放すと、次のコマで収まらなくなったところでほかの側へ移り、着いた先でもそのままになる
+  // （壇ノ浦の場面から連なりの前後の史跡へ移るときに、まれに起きた。当時は、ここで求めるピンの位置が 1 コマ前の向きのカメラで
+  // 計算されて数 px ずれていた。そのずれは world の loop で行列を作り直して無くしたが、手放す時は変えていない）
   const arrive = () => { if (want) { setWant(''); last.x = NaN; } };
   world.controls.addEventListener('rest', arrive);
   world.onUser((kind) => { if (kind === 'move') arrive(); });
@@ -283,8 +288,9 @@ export function createPopup(app, world, pins) {
     hideTimer = setTimeout(() => { el.hidden = true; scroll.replaceChildren(); el.classList.remove('is-docked'); dock = false; }, 160);
   }
 
-  // 特別な場面のある史跡は、場面の札を出す（吹き出しは「解説を読む」で開く）
-  app.on('select', (s) => { if (!app.stage?.owns(s)) open(s); });
+  // 特別な場面のある史跡は、場面の札を出す（吹き出しは「解説を読む」で開く）。
+  // 前の史跡の吹き出しが出ていたら閉じる（閉じないと、場面の間も前のピンを追って出たり消えたりする）
+  app.on('select', (s) => { if (app.stage?.owns(s)) hide(); else open(s); });
   app.on('deselect', hide);
   // 時代を動かして、その史跡がない時代に入ったら閉じる
   app.on('era', (era) => { if (cur && !cur.eras.includes(era.id)) app.deselect(); });
@@ -302,13 +308,18 @@ export function createPopup(app, world, pins) {
 
   return {
     open, hide, reach, settle,
-    // 特別な場面の間、前の史跡の吹き出しが（見えないまま）残っていても、Tab で入れず、読み上げにも出ないようにする。次に開くと戻る
+    // 特別な場面へ入るとき、消えていく途中の前の吹き出しに Tab で入れず、押せず、読み上げにも出ないようにする。次に開くと戻る
     rest() { el.inert = true; },
     get site() { return cur; },
     // 視点が着いたときに出しておきたい側と、上下のずらし方、縮めた高さ（着くまでは、収まらなくてもその側に出す）
     prefer(sd, sl = null, tr = 0) { setWant(dock ? '' : sd); slide = dock ? null : sl; trim = dock ? 0 : tr; last.x = NaN; place(); },
     // 今の視点では、縮めずに出せる場所がない
     get cramped() { return cramped; },
+    // 視点 view に着いたとき、史跡 s のピンは吹き出しを出せる所に映るか（place が吹き出しを隠すときと同じ決め方）
+    showsAt(s, view) {
+      const p = pins.pins.get(s.id), { W, H } = world.size;
+      return !offWindow(world.projectAt(view, p.obj.position, Q), p.g, W, H);
+    },
     // 出ている吹き出しの四角（出ていない・ピンが画面の外のときは null）
     get rect() { return cur && !el.classList.contains('is-away') ? box : null; },
   };
