@@ -279,6 +279,46 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     home.distance = clamp(d * 1.03, controls.minDistance, controls.maxDistance);
   }
 
+  // 点の集まり（史跡の連なりのピンの根元）が、余白を空けて安全な範囲に収まる視点。
+  // 向きと傾きはいまのまま、距離は min〜max の間で決める（computeHome と同じ下見のしかた）
+  // attach：i 番目の点に付いて出るもの（吹き出し）が、その点から上下左右に取る px。その分も一緒に収める。
+  // 返す at は、その視点に着いたときの各点の窓の中の位置
+  function frame(points, { left = 40, right = 40, top = 40, bottom = 40, min = controls.minDistance, max = home.distance,
+    polar = controls.polarAngle, azimuth = controls.azimuthAngle, attach = null } = {}) {
+    probe.copy(camera);
+    const target = new THREE.Vector3();
+    for (const v of points) target.add(v);
+    target.divideScalar(points.length);
+    const o = {};
+    const bbox = (d) => {
+      placeCamera(probe, target, polar, azimuth, d);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      points.forEach((v, i) => {
+        projectWith(probe, v, o);
+        const a = i === attach?.i ? attach : null;
+        x0 = Math.min(x0, o.x - (a?.left ?? 0)); x1 = Math.max(x1, o.x + (a?.right ?? 0));
+        y0 = Math.min(y0, o.y - (a?.top ?? 0)); y1 = Math.max(y1, o.y + (a?.bottom ?? 0));
+      });
+      return { x0, x1, y0, y1 };
+    };
+    const X0 = safe.left + left, X1 = W - safe.right - right, Y0 = safe.top + top, Y1 = H - safe.bottom - bottom;
+    const fits = (b) => b.x1 - b.x0 <= X1 - X0 && b.y1 - b.y0 <= Y1 - Y0;
+    let d = max;
+    for (let pass = 0; pass < 3; pass++) {
+      let lo = min, hi = max;
+      for (let i = 0; i < 18; i++) { const mid = (lo + hi) / 2; if (fits(bbox(mid))) hi = mid; else lo = mid; }
+      d = hi;
+      // 点の集まりの見た目の中心を、空けた範囲の中心へ寄せる
+      const b = bbox(d);
+      const g0 = toGroundWith(probe, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, target.y), g1 = toGroundWith(probe, (X0 + X1) / 2, (Y0 + Y1) / 2, target.y);
+      target.x += g0.x - g1.x; target.z += g0.z - g1.z;
+    }
+    d = clamp(d * 1.03, min, max);
+    placeCamera(probe, target, polar, azimuth, d);
+    const at = points.map((v) => { projectWith(probe, v, o); return { x: o.x, y: o.y }; });
+    return { target, distance: d, polar, azimuth, at };
+  }
+
   // ---------- 影：見えている地面の範囲に合わせて当てる（光の向きは固定、範囲だけ動かす） ----------
   const shadowCam = sun.shadow.camera;
   shadowCam.position.copy(sun.position);
@@ -772,7 +812,7 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     get year() { return year; }, get size() { return { W, H }; },
     get home() { return home; }, get quality() { return quality; }, get safe() { return { ...safe }; },
     setYear, settleCoast, setNight, setFx, setSafeArea, focusShadow, setRoads,
-    project, toGround, at, view, goHome, zoom, canZoom, wake, pause,
+    project, toGround, at, view, frame, goHome, zoom, canZoom, wake, pause,
     glow, precompile, setHole, setLight, get fx() { return { ...fx }; },
     onUser(f) { userHooks.add(f); return () => userHooks.delete(f); }, userBusy, hold,
     onFrame(f) { hooks.add(f); return () => hooks.delete(f); },

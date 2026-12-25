@@ -4,6 +4,7 @@
 // 人が地図を動かしたら、場面のカメラは手を止めて譲り、手が離れてしばらくしてから、次の構図へ移るときに戻ってくる。
 import * as THREE from 'three';
 import { h, historicalName, reducedMotion, smooth } from '../util.js';
+import { createChainPager } from '../ui/chainpager.js';
 import { rng } from '../map/geo.js';
 import { yearToT } from '../eras.js';
 
@@ -37,11 +38,15 @@ export function createStage(app, world, pins, popup) {
   const read = h('button', { class: 'stage-btn is-main', type: 'button', text: '解説を読む', onclick: () => openDock() });
   const arBtn = h('button', { class: 'stage-btn', type: 'button', text: 'ARで探検', onclick: () => { if (cur) app.openAR(cur.s); } });
   const again = h('button', { class: 'stage-btn', type: 'button', text: 'もう一度', onclick: () => replay() });
+  // 連なり（テーマ）に入っている史跡の場面では、連なりの名前と番号、前後の史跡へ移るボタンを出す
+  // （場面の間は地図のピンと点線を隠しているので、札から続きへ移れるようにする）
+  const pager = createChainPager(app, () => cur?.s);
   const card = h('section', { class: 'stage-card', 'aria-labelledby': 'stage-name', hidden: true },
     h('button', { class: 'stage-close', type: 'button', 'aria-label': '閉じる', text: '×', onclick: () => app.deselect() }),
     year, name, capBox, list, dots,
     h('div', { class: 'stage-actions' }, read, arBtn, again),
-    h('p', { class: 'stage-note', text: NOTE }));
+    h('p', { class: 'stage-note', text: NOTE }),
+    pager.el);
   map.append(card);
 
   let cur = null, token = 0, docked = false, overlay = null, hideTimer = 0;
@@ -62,6 +67,7 @@ export function createStage(app, world, pins, popup) {
     dots.replaceChildren(...c.caps.map(() => h('i')));
     arBtn.hidden = !s.pano;
     again.hidden = rm || !!def.loop;
+    pager.fill(s);
   }
   function setCap(c, t) {
     let i = -1;

@@ -1,0 +1,8 @@
+{
+ "note": "史跡の連なり（テーマ）。sites は史跡の id を、たどる順に並べる（地図と吹き出しの番号はこの順）。1つの史跡は1つの連なりにだけ入れる。ここには名前と順だけを書き、年・名前・説明は sites.json のものを使う。地図の点線は順を示す印で、道や航路ではない。",
+ "themes": [
+  { "id": "heike", "name": "平家の足跡", "sites": ["yanagi_gosho", "furo_no_ido", "dannoura", "ama_gozen", "hirayama_kannon"] },
+  { "id": "kaikyo", "name": "海峡をつなぐ", "sites": ["kanmon_rail_tunnel", "kanmon_road_tunnel", "kanmon_bridge"] },
+  { "id": "umi", "name": "海へ広げた土地", "sites": ["saruhami_shinden", "moji_port", "tachinoura"] }
+ ]
+}

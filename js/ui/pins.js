@@ -68,7 +68,7 @@ export function createPins(app, world, sites) {
     const tier = tierOf(s);
     obj.renderOrder = 10 - tier; // 大事なピンほど上に重ねる
     world.pinScene.add(obj);
-    const p = { s, g: geomOf(s), el, hit, head, label, obj, tier, n: pins.size, show: showUnder(s), name: nameUnder(s), on: false, today: false, state: '', w: 0, offTimer: 0 };
+    const p = { s, g: geomOf(s), el, hit, head, label, obj, tier, n: pins.size, show: showUnder(s), name: nameUnder(s), on: false, today: false, guest: false, link: 0, state: '', w: 0, offTimer: 0, linkTimer: 0 };
     // 埋め立て地のピンは、そこが陸になった年から出す（元からの陸と海の上は -1e5）
     p.landYear = world.geo.landYearOf(s.lon, s.lat);
     // 大事なピン（頭を先に置く）：最大レベル・注目・一押し・特別演出・写真の枠・広告・観光地
@@ -119,14 +119,27 @@ export function createPins(app, world, sites) {
 
   // 現代の地図に出す一押しの史跡は、いまの名前に、さかのぼる先の年を添える
   function setToday(p, today) {
-    const s = p.s;
     p.today = today;
-    p.g = geomOf(s, today);
+    dress(p);
+  }
+  // 連なり（テーマ）を出している間は、観光地と同じ番号の丸にして、名前に年を添える（n は連なりの中の番号。0 で元に戻す）
+  function setLink(p, n) {
+    if (p.link === n) return;
+    p.link = n;
+    p.head.replaceChildren(...(n ? [h('b', { class: 'pin-num', text: String(n) })] : []));
+    dress(p);
+    p.obj.renderOrder = p.s === app.selected ? 20 : p === travelPin ? 19 : orderOf(p);
+  }
+  function dress(p) {
+    const s = p.s, today = p.today, n = p.link;
+    p.g = n ? GEOM.spot : geomOf(s, today);
     p.el.classList.toggle('is-today', today);
-    if (s.special) p.el.classList.toggle('is-special', !today);
-    p.label.replaceChildren(today ? s.nowName ?? pinLabel(s.name) : pinLabel(historicalName(s)));
-    if (today) p.label.append(h('span', { class: 'pin-year', text: yearTag(s) }));
-    p.hit.setAttribute('aria-label', today ? `${s.nowName ?? pinLabel(s.name)}（${yearTag(s)}へさかのぼる）` : historicalName(s));
+    p.el.classList.toggle('is-chain', n > 0);
+    if (s.special) p.el.classList.toggle('is-special', !today && !n);
+    const name = today ? s.nowName ?? pinLabel(s.name) : pinLabel(historicalName(s));
+    p.label.replaceChildren(name);
+    if (today || n) p.label.append(h('span', { class: 'pin-year', text: yearTag(s) }));
+    p.hit.setAttribute('aria-label', n ? `${n}. ${historicalName(s)}（${yearTag(s)}）` : today ? `${name}（${yearTag(s)}へさかのぼる）` : historicalName(s));
     p.w = 0;
   }
 
@@ -134,6 +147,10 @@ export function createPins(app, world, sites) {
   const fadeIn = new Set();
   let dirty = true, needMeasure = true;
   let travelPin = null;
+  const links = new Map(); // いま出している連なり（テーマ）：史跡の id → 番号
+  // 重ねる順：大事なピンほど上。連なりのピンは、その時代のピンより上。連なりのピンどうしは、名前を出しているものを上にする
+  // （関門国道トンネルと関門橋のように丸が重なるほど近いとき、名前のすぐ横に見える丸が、その名前の史跡になるように）
+  const orderOf = (p) => (p.link ? (p.state === 'full' ? 16 : 15) : 10 - p.tier);
   const pointers = new Map();
   let pinchDistance = null;
   // 現代と当時を行き来した直後は、行き先をほかのピンより優先する。
@@ -144,7 +161,7 @@ export function createPins(app, world, sites) {
     pointers.clear();
     pinchDistance = null;
     p.el.classList.remove('is-travel-priority');
-    p.obj.renderOrder = p.s === app.selected ? 20 : 10 - p.tier;
+    p.obj.renderOrder = p.s === app.selected ? 20 : orderOf(p);
     dirty = true;
     world.wake();
   }
@@ -159,7 +176,10 @@ export function createPins(app, world, sites) {
     const today = isToday(p.s, era) && !merged.has(p.s.id);
     if (today !== p.today) setToday(p, today);
     // その時代のピン。ただし埋め立て地のピンは、そこが陸になる年までは出さない
-    const on = (p.s.eras.includes(era.id) && !(app.year < p.landYear)) || today;
+    const own = (p.s.eras.includes(era.id) && !(app.year < p.landYear)) || today;
+    // 出している連なりの史跡は、ほかの時代のものも（まだ海の所も）出す
+    const on = own || links.has(p.s.id);
+    p.guest = on && !own;
     if (on === p.on) return;
     p.on = on;
     clearTimeout(p.offTimer);
@@ -188,6 +208,13 @@ export function createPins(app, world, sites) {
     const { w, stem } = p.g, cy = q.y - stem, len = Math.max(p.w, w) - w + 4;
     out[0] = left ? q.x - w / 2 - len : q.x + w / 2; out[1] = cy - 10;
     out[2] = left ? q.x - w / 2 : q.x + w / 2 + len; out[3] = cy + 10;
+    return out;
+  };
+  // 名前の字だけの四角（頭との間と、上下の余白を除く）。重なるほど近い連なりの史跡の名前を、上下に並べて出すときに使う
+  const snugRect = (p, q, left, out) => {
+    nameRect(p, q, left, out);
+    if (left) out[2] -= 6; else out[0] += 6;
+    out[1] += 3; out[3] -= 3;
     return out;
   };
   const stemRect = (p, q, out) => {
@@ -243,7 +270,9 @@ export function createPins(app, world, sites) {
   }
   const Q = {};
   let lastR = -1, lastLayout = 0;
-  // 大事なピンから順に置く。選んでいるピンと矢印のピン、写真の枠のピン（どの時代でも押せるように）は必ず出す。
+  let cover = null, shun = null; // 選んでいる史跡の吹き出しの四角を返す関数と、いまの並べ直しで使うその四角
+  let lone = null; // 選んでいる連なりの史跡が名前を出せなかったときの、その根元の位置
+  // 大事なピンから順に置く。選んでいるピンと矢印のピン、写真の枠のピン（どの時代でも押せるように）、連なりのピンは必ず出す。
   // 選んでいる間は矢印を隠すので、矢印のピンも重なれば隠す（現代の門司港駅と、同じ場所の「保存修理完了」など）。
   // 大事なピンは頭だけを先にすべて置き、名前はそのあとで空いている側に出す（ほかの名前のせいで頭が消えないように。
   // 寄りきれば、50m ほどしか離れていない一押しの史跡も両方出る）。小さいピンとダミーは、そのあとで 1 本ずつ置く
@@ -256,12 +285,13 @@ export function createPins(app, world, sites) {
     const r = world.distance() / world.home.distance;
     lastR = r;
     const sel = app.selected;
-    const rank = (p) => (p.s === sel ? -3 : p === travelPin ? -2 : p === A.pin ? -1 : p.tier);
+    shun = cover?.() ?? null;
+    const rank = (p) => (p.s === sel ? -3 : p === travelPin ? -2 : p.link ? -1.5 : p === A.pin ? -1 : p.tier);
     const list = [...pins.values()].filter((p) => p.on).sort((a, b) => rank(a) - rank(b) || a.n - b.n);
     // 出ていたかどうかは、並べ始める前の状態で見る（並べ直しても、ちらつきを防ぐ余白が変わらないように）
     for (const p of list) {
       p.was = p.state; p.wasLeft = p.left; p.skip = false;
-      p.forced = p.s === sel || p === travelPin || (p === A.pin && !sel) || !!p.s.scenes;
+      p.forced = p.s === sel || p === travelPin || (p === A.pin && !sel) || !!p.s.scenes || p.link > 0;
     }
     // 必ず出すピンの名前に押しのけられたピンは、外してから並べ直す（押しのけられたピンのせいで、
     // まわりのピン（広告どうしの間など）まで出ないままにならないように）
@@ -271,6 +301,7 @@ export function createPins(app, world, sites) {
   // 大事なピンの頭を全部置いてから、名前を置く。押しのけられたピンがあれば、印を付けて true を返す
   function placeMajor(list, r) {
     placed.length = 0;
+    lone = null;
     if (credit) placed.push(credit);
     const named = [];
     for (const p of list) {
@@ -302,9 +333,15 @@ export function createPins(app, world, sites) {
   // 名前を右に、ふさがっていれば左に出す。どちらにも入らなければ名前を隠す（必ず出すピンは、いまの側に出す）
   function placeName(p, r) {
     if (!p.forced && r >= p.name) { setState(p, 'dot'); return; }
+    // 連なりの史跡の名前は、吹き出しの下には出さない（どの側も吹き出しに隠れるときは、番号の丸だけにする）
+    const shy = p.link ? shun : null;
+    const hidden = (b) => !!shy && over(b, shy, 0);
+    // 選んでいる史跡が名前を出せなかったとき、その丸にほとんど隠れる連なりの史跡も名前を出さない
+    // （選んだ丸のすぐ横にとなりの史跡の名前だけが出ると、選んだ史跡の名前に読める。スマホの幅の関門国道トンネルと関門橋）
+    if (p.link && lone && lone !== p.q && Math.hypot(p.q.x - lone.x, p.q.y - lone.y) < p.g.w * 0.7) { setState(p, 'dot'); return; }
     for (const left of [false, true]) {
       const nr = nameRect(p, p.q, left, [0, 0, 0, 0]);
-      if (outside(nr) || hits(nr, p.was === 'full' && p.wasLeft === left ? PAD_KEEP : PAD_SHOW, p)) continue;
+      if (outside(nr) || hidden(nr) || hits(nr, p.was === 'full' && p.wasLeft === left ? PAD_KEEP : PAD_SHOW, p)) continue;
       setSide(p, left);
       put(nr, p);
       setState(p, 'full');
@@ -314,9 +351,26 @@ export function createPins(app, world, sites) {
     // 必ず出すピンは、両側ともふさがっていても名前を出す。ほかの必ず出すピン（写真の枠など）とぶつからない側に出し、
     // そこにあるほかのピンは隠す。どちらの側もほかの必ず出すピンとぶつかるときは、選んでいるピンのほかは名前を隠す
     // （写真の枠は写真で見分けがつく）
-    const free = (left) => { const b = nameRect(p, p.q, left, [0, 0, 0, 0]); return !outside(b) && !hits(b, PAD_KEEP, p, (q) => q.forced); };
+    const free = (left) => { const b = nameRect(p, p.q, left, [0, 0, 0, 0]); return !outside(b) && !hidden(b) && !hits(b, PAD_KEEP, p, (q) => q.forced); };
     const left = free(false) ? false : free(true) ? true : null;
-    if (left === null && p.s !== app.selected && p !== travelPin) { setState(p, 'dot'); return; }
+    // 連なりの史跡どうしが重なるほど近いとき（関門国道トンネルと関門橋）は、名前の字だけの四角でもう一度探す
+    if (left === null && p.link) {
+      for (const side of [false, true]) {
+        const b = snugRect(p, p.q, side, [0, 0, 0, 0]);
+        if (outside(b) || hidden(b) || hits(b, 0, p, (q) => q.forced)) continue;
+        evict(b, p);
+        setSide(p, side);
+        put(b, p);
+        setState(p, 'full');
+        return;
+      }
+    }
+    // 連なりの史跡は、選んでいても名前を隠す（スマホの幅では年の札まで入らず、地図の端で切れる。名前と年は吹き出しに出ている）
+    if (left === null && (p.link || (p.s !== app.selected && p !== travelPin))) {
+      if (p.link && p.s === app.selected) lone = p.q;
+      setState(p, 'dot');
+      return;
+    }
     const nr = nameRect(p, p.q, !!left, [0, 0, 0, 0]);
     evict(nr, p);
     setSide(p, !!left);
@@ -335,6 +389,7 @@ export function createPins(app, world, sites) {
     p.el.classList.toggle('is-crowded', st === 'crowded');
     p.el.classList.toggle('is-dot', st === 'dot');
     p.hit.tabIndex = st === 'full' || st === 'dot' ? 0 : -1;
+    if (p.link) p.obj.renderOrder = p.s === app.selected ? 20 : p === travelPin ? 19 : orderOf(p);
   }
   const shown = (p) => p.on && (p.state === 'full' || p.state === 'dot');
 
@@ -480,7 +535,7 @@ export function createPins(app, world, sites) {
   const featuredOf = () => {
     let best = null;
     for (const p of pins.values()) {
-      if (!p.s.featured || p.s.scenes || p.s.dummy || !p.on) continue;
+      if (!p.s.featured || p.s.scenes || p.s.dummy || !p.on || p.guest) continue; // 連なりで出している、ほかの時代のピンは除く
       if (!best || p.tier < best.tier) best = p;
     }
     return best;
@@ -521,17 +576,84 @@ export function createPins(app, world, sites) {
     for (const p of pins.values()) {
       const on = p.s === s;
       p.el.classList.toggle('is-selected', on);
-      p.obj.renderOrder = on ? 20 : p === travelPin ? 19 : 10 - p.tier;
+      p.obj.renderOrder = on ? 20 : p === travelPin ? 19 : orderOf(p);
     }
     layer.classList.add('is-hidden');
     dirty = true;
   });
   app.on('deselect', () => {
-    for (const p of pins.values()) { p.el.classList.remove('is-selected'); p.obj.renderOrder = p === travelPin ? 19 : 10 - p.tier; }
+    for (const p of pins.values()) { p.el.classList.remove('is-selected'); p.obj.renderOrder = p === travelPin ? 19 : orderOf(p); }
     layer.classList.remove('is-hidden');
     if (A.pending) { A.pending = false; schedule(300); }
     dirty = true;
   });
+  // ---------- 史跡の連なり（テーマ） ----------
+  // 番号の順に、ピンの根元を点線で結ぶ（順を示す印で、道や航路ではない）。ピンの層のすぐ下、地名の上に描く
+  const chainLayer = svg('svg', { class: 'chain-layer', 'aria-hidden': 'true' });
+  const chainCase = svg('path', { class: 'chain-case' });
+  const chainLine = svg('path', { class: 'chain-line' });
+  chainLayer.append(chainCase, chainLine);
+  world.layers.pins.before(chainLayer);
+  const K = { pins: null, d: '', timer: 0 };
+  const V = Array.from({ length: 2 }, () => new world.THREE.Vector3()), _cut = new world.THREE.Vector3(), _ndc = new world.THREE.Vector3();
+  function setChainLine(c) {
+    clearTimeout(K.timer);
+    chainLayer.classList.toggle('is-on', !!c);
+    if (c) K.pins = c.sites.map((s) => pins.get(s.id)).filter(Boolean);
+    // 消すときは、薄れきるまで地図についていかせてから片づける
+    else K.timer = setTimeout(() => { K.pins = null; K.d = ''; chainCase.removeAttribute('d'); chainLine.removeAttribute('d'); }, 260);
+    drawChain();
+  }
+  // カメラから見た位置で結ぶ。カメラの後ろへ回った史跡があれば、線を手前の面で切る（後ろの点をそのまま映すと線が裏返る）
+  function drawChain() {
+    if (!K.pins) return;
+    const cam = world.camera, { W, H } = world.size;
+    const near = -cam.near * 1.05;
+    let d = '', open = false;
+    const add = (v) => {
+      _ndc.copy(v).applyMatrix4(cam.projectionMatrix);
+      d += `${open ? 'L' : 'M'}${((_ndc.x + 1) / 2 * W).toFixed(1)} ${((1 - _ndc.y) / 2 * H).toFixed(1)}`;
+      open = true;
+    };
+    let a = V[0], b = V[1];
+    a.copy(K.pins[0].obj.position).applyMatrix4(cam.matrixWorldInverse);
+    for (let i = 1; i < K.pins.length; i++) {
+      b.copy(K.pins[i].obj.position).applyMatrix4(cam.matrixWorldInverse);
+      const aIn = a.z < near, bIn = b.z < near;
+      if (aIn && bIn) { if (!open) add(a); add(b); }
+      else if (aIn || bIn) {
+        const k = (near - a.z) / (b.z - a.z);
+        _cut.set(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, near);
+        if (aIn) { if (!open) add(a); add(_cut); open = false; }
+        else { open = false; add(_cut); add(b); }
+      } else open = false;
+      const t = a; a = b; b = t;
+    }
+    if (d === K.d) return;
+    K.d = d;
+    chainCase.setAttribute('d', d);
+    chainLine.setAttribute('d', d);
+  }
+  app.on('chain', (c) => {
+    const before = [...links.keys()];
+    links.clear();
+    c?.sites.forEach((s, i) => links.set(s.id, i + 1));
+    for (const id of new Set([...before, ...links.keys()])) {
+      const p = pins.get(id);
+      if (!p) continue;
+      const n = links.get(id) ?? 0;
+      clearTimeout(p.linkTimer);
+      if (app.era) turn(p, app.era);
+      // 連なりから外れて消えていくピンは、消えきるまで番号の丸のままにする
+      if (n || p.on) setLink(p, n);
+      else p.linkTimer = setTimeout(() => setLink(p, 0), 220);
+    }
+    setChainLine(c);
+    needMeasure = true;
+    dirty = true;
+    world.wake();
+  });
+
   function remeasure() {
     for (const p of pins.values()) p.w = 0;
     needMeasure = true;
@@ -557,6 +679,7 @@ export function createPins(app, world, sites) {
       if (p.on) p.el.classList.remove('is-off');
     }
     follow();
+    drawChain();
   });
   document.fonts?.ready.then(remeasure);
   // ピンが画面の外で引けなかったときは、地図が止まったところでもう一度
@@ -596,6 +719,8 @@ export function createPins(app, world, sites) {
     holdArrow() { A.hold = true; clearTimeout(A.timer); },
     releaseArrow(delay = 1000) { A.hold = false; schedule(delay); },
     position: (id) => pins.get(id)?.obj.position,
+    // 選んでいる史跡の吹き出しの四角を返す関数を受け取る（連なりの史跡の名前を、吹き出しの下に出さないため）
+    setCover(fn) { cover = fn; },
     // 行き先を優先して弾ませる（現代に観光地としてまとめた史跡は、その観光地のピン）
     pop(id) {
       const p = pins.get(app.era?.id === 'now' ? merged.get(id) ?? id : id);

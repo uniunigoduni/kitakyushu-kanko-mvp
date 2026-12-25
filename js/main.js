@@ -57,7 +57,7 @@ function fail(message, err) {
 }
 
 let geo, world;
-const [geoResult, sitesData, timelineRaw, arData, dummyData, adsData, roadsData, spotsData, buildingsMeta, buildingsBin] = await Promise.all([
+const [geoResult, sitesData, timelineRaw, arData, dummyData, adsData, roadsData, spotsData, buildingsMeta, buildingsBin, themesData] = await Promise.all([
   loadGeo('data/').catch((err) => err),
   loadJSON('data/sites.json', { sites: [] }),
   loadJSON('data/timeline.json', null),
@@ -73,6 +73,8 @@ const [geoResult, sitesData, timelineRaw, arData, dummyData, adsData, roadsData,
   // 現実の建物（国土交通省 PLATEAU。tools/build_buildings.mjs）。読めないときは、見積もった町を置く
   loadJSON('data/buildings.json', null),
   loadBin('data/buildings.bin'),
+  // 史跡の連なり（テーマ）。読めないときは、連なりなしで動く
+  loadJSON('data/themes.json', { themes: [] }),
 ]);
 if (geoResult instanceof Error) {
   fail('地図のデータを読み込めませんでした。ページを読み込み直してください。', geoResult);
@@ -91,9 +93,9 @@ if (geoResult instanceof Error) {
 const ads = (adsData?.ads ?? []).map((a) => ({ level: 1, year: NOW_YEAR, yearLabel: '広告', eras: a.preview ? [] : ['now'], ...a, ad: true }));
 // 観光地は現代の地図に出す（年は今年。番号は下の一覧とピンで同じ）
 const spots = (spotsData?.spots ?? []).map((s) => ({ level: 3, year: NOW_YEAR, yearLabel: s.kind, eras: ['now'], ...s, spot: true }));
-if (world) start(world, [...(sitesData?.sites ?? []), ...(dummyData?.sites ?? []).map((s) => ({ ...s, dummy: true })), ...ads, ...spots], arData);
+if (world) start(world, [...(sitesData?.sites ?? []), ...(dummyData?.sites ?? []).map((s) => ({ ...s, dummy: true })), ...ads, ...spots], arData, themesData);
 
-function start(world, sites, arData) {
+function start(world, sites, arData, themesData) {
   // 360度の画像がある史跡にだけ「ARで探検」を出す。
   // 時代ごとの場面がある史跡（巌流島）は、いまの年の場面を s.pano にして、年を動かすと入れ替える
   const sceneSites = [];
@@ -113,6 +115,7 @@ function start(world, sites, arData) {
   const listeners = new Map();
   const app = {
     t: -1, year: NOW_YEAR, era: null, selected: null, tNow: T_NOW,
+    themes: [], chain: null, // 史跡の連なり（テーマ）と、いま地図に出している連なり
     sites, byId: new Map(sites.map((s) => [s.id, s])),
     overlays: [], // AR・決済・登録の画面、右上のメニュー（上に重なったものから Esc で閉じる）
     on(type, f) {
@@ -123,10 +126,39 @@ function start(world, sites, arData) {
     emit(type, ...args) { for (const f of listeners.get(type) ?? []) f(...args); },
     setT: (t) => setT(t),
     animateT, selectSite, deselect, backToNow,
+    themeOf: (s) => themeOfSite.get(s) ?? null,
+    openTheme: (theme) => selectSite(theme.sites[0].id, { from: 'theme' }),
     openAR: () => {},
     openPay: () => {},
     openAccount: () => {},
   };
+
+  // ---------- 史跡の連なり（テーマ） ----------
+  // data/themes.json に書いた順に番号をふる。1つの史跡は1つの連なりにだけ入る（あとの連なりに重ねて書いてあっても入れない）。
+  // 観光地・広告・ダミー・写真の枠のピンは入れない（ピンの丸に番号を入れられないので）
+  const themeOfSite = new Map();
+  for (const t of themesData?.themes ?? []) {
+    const theme = { id: t.id, name: t.name, sites: [] };
+    for (const id of t.sites ?? []) {
+      const s = app.byId.get(id);
+      if (s && !s.dummy && !s.ad && !s.spot && !s.scenes && s.eras.length && !themeOfSite.has(s)) theme.sites.push(s);
+    }
+    if (!theme.name || theme.sites.length < 2) continue;
+    for (const s of theme.sites) themeOfSite.set(s, theme);
+    app.themes.push(theme);
+  }
+  // いま地図に出している連なり：選んでいる史跡の連なり。前後のボタンで別の時代の史跡へ移る間（heading が行き先）も、
+  // 同じ連なりなら出したままにする（年が動いている間に、番号と点線が消えて出直さないように）
+  let heading = null, hops = 0;
+  function syncChain() {
+    const c = app.themeOf(app.selected) ?? (heading && app.themeOf(heading) === app.chain ? app.chain : null);
+    if (c === app.chain) return;
+    app.chain = c;
+    app.emit('chain', c);
+  }
+  // 吹き出しがピンの大きさを見て置き場所を決めるので、ほかの部品より先に聞く
+  app.on('select', syncChain);
+  app.on('deselect', syncChain);
 
   const title = createTitle();
 
@@ -199,13 +231,67 @@ function start(world, sites, arData) {
   }
   const eraOfSite = (s) => ERA_BY_ID[s.eras.find((id) => s.year >= ERA_BY_ID[id].start && s.year < ERA_BY_ID[id].end) ?? s.eras[0]];
 
-  async function selectSite(id, { from = 'list', dist } = {}) {
+  // 行き先を覚えてから選ぶ（途中でやめたとき・ほかの史跡を選び直したときは、連なりを見直す）
+  async function selectSite(id, opts) {
+    const mine = ++hops;
+    heading = app.byId.get(id) ?? null;
+    try { return await pick(id, opts); } finally { if (mine === hops) { heading = null; syncChain(); } }
+  }
+  // 連なりを前後にたどるとき、行き先のピンが地図の窓の中ほどに見えていれば、視点を動かさない
+  const _v = {};
+  function inView(s) {
+    world.project(pins.position(s.id), _v);
+    const { W, H } = world.size;
+    return _v.visible && _v.x > W * 0.14 && _v.x < W * 0.86 && _v.y > H * 0.2 && _v.y < H * 0.84;
+  }
+  // 連なりの史跡が全部、ピンの頭と名前ごと窓に収まる視点（寄りすぎも引きすぎもしない）。
+  // 選んだ史跡 s の吹き出しはピンの左か右に出し、その分も窓に収める。側と上下の位置は、ほかの史跡の番号の丸と名前を
+  // なるべく隠さないものを選ぶ（同じなら大きく映せる方）。
+  // 吹き出しを横に出すと連なりを映す幅が 360px 残らない窓（スマホなど）では、全体を収めない（null）
+  function chainView(theme, s, base = null) {
+    if (popup.site !== s || popup.reach('left') + 360 > world.size.W) return null;
+    const members = theme.sites.map((m) => pins.pins.get(m.id)), i = theme.sites.indexOf(s);
+    const points = members.map((p) => p.obj.position);
+    const opts = { left: 64, right: 64, top: 84, bottom: 56, min: world.home.distance * 0.22, max: world.home.distance, polar: base?.polar, azimuth: base?.azimuth };
+    let best = null;
+    for (const side of ['left', 'right']) {
+      const view = world.frame(points, { ...opts, [side]: 0, attach: { i, [side]: popup.reach(side) } });
+      // ほかの史跡の番号の丸（重み 10）と名前（まだ幅を測っていない名前は 150px と見る）。名前は、いま出ている側を重み 1、
+      // 反対の側を重み 0.4 で数える（視点が変わると、まわりのピンしだいで反対の側に出ることがある）
+      const boxes = [];
+      view.at.forEach((q, k) => {
+        if (k === i) return;
+        const p = members[k], { w, h, stem } = p.g, cy = q.y - stem, len = (p.w ? Math.max(p.w, w) - w : 150) + 4;
+        boxes.push([q.x - w / 2 - 2, cy - h / 2 - 2, q.x + w / 2 + 2, cy + h / 2 + 2, 10]);
+        boxes.push([q.x - w / 2 - len, cy - 10, q.x - w / 2, cy + 10, p.left ? 1 : 0.4]);
+        boxes.push([q.x + w / 2, cy - 10, q.x + w / 2 + len, cy + 10, p.left ? 0.4 : 1]);
+      });
+      // 番号の丸を隠す側（2）より、吹き出しを縮めれば隠さずに済む側（1）、縮めなくても隠さない側（0）を選ぶ
+      const { slide, cost, height } = popup.settle(side, view.at[i].x, view.at[i].y, boxes);
+      const grade = cost >= 10 ? 2 : height ? 1 : 0;
+      if (!best || grade < best.grade || (grade === best.grade && (cost < best.cost || (cost === best.cost && view.distance < best.view.distance)))) best = { view, side, slide, cost, height, grade };
+    }
+    return best;
+  }
+  function showChain(c) {
+    popup.prefer(c.side, c.slide, c.height);
+    world.view(c.view);
+  }
+
+  async function pick(id, { from = 'list', dist } = {}) {
     const s = app.byId.get(id);
     if (!s || !s.eras.length) return; // まだ出していない自分の広告の見本
     app.emit('choose', s); // 下の帯は、そのカードを真ん中へ寄せて、年を手で動かすまでそこに置く
     if (s.ad) dist ??= world.home.distance * 0.1; // 広告は、まわりの通りが見えるところまで寄って開く
     if (s.spot) dist ??= world.home.distance * 0.16; // 観光地は、まわりの道と広告が見えるところまで寄って開く
-    if (app.selected === s) { if (stage.site === s) return; if (from !== 'map') world.view(viewFor(s, dist)); return; }
+    if (from === 'chain') dist ??= Infinity; // 連なりを前後にたどるときは、いまの寄り方のまま
+    const theme = from === 'theme' ? app.themeOf(s) : null; // 連なりの札から開いた
+    if (app.selected === s) {
+      if (stage.site === s || from === 'map') return;
+      const c = theme && chainView(theme, s);
+      if (c) showChain(c); else world.view(viewFor(s, dist));
+      return;
+    }
     // 特別な場面を開いていたら、カメラを戻さずにしまう（次の史跡へは、場面に入る前の視点から動かす）
     const left = stage.active ? stage.leave('other') : null;
     const base = left ?? (stage.has(s) ? stage.snapshot() : null);
@@ -234,8 +320,15 @@ function start(world, sites, arData) {
       if (!(await stage.enter(s, base)) && app.selected === s) { popup.open(s); world.view(viewFor(s, dist, base)); }
       return;
     }
-    // 地図の上で押したとき（さかのぼってきたときも）は、吹き出しが収まらない場合だけ視点を動かす
-    if (left || (from !== 'map' && from !== 'travel') || popup.cramped) world.view(viewFor(s, dist, left));
+    // 連なりの札から開いたときは、連なりの全部が見える所まで引く。
+    // 前後にたどるときも、全体が見える寄り方のままなら、次の史跡の吹き出しに合わせて全体を収め直す（人が寄っていたら、下の決め方でその寄り方のまま移る）
+    const chain = theme ?? (from === 'chain' ? app.themeOf(s) : null);
+    const c = chain && chainView(chain, s, left);
+    if (c && (theme || (left?.distance ?? world.controls.distance) > c.view.distance * 0.75)) { showChain(c); return; }
+    // 地図の上で押したとき（さかのぼってきたときも）は、吹き出しが収まらない場合だけ視点を動かす。
+    // 連なりを前後にたどるときも、行き先のピンが窓の中ほどに見えていれば動かさない
+    const stay = from === 'map' || from === 'travel' || (from === 'chain' && inView(s));
+    if (left || !stay || popup.cramped) world.view(viewFor(s, dist, left));
   }
   // 一押しの史跡の吹き出しから、年を数えながら現代へ戻る。戻ったら、いまの場所のピンを弾ませる
   async function backToNow(s) {
@@ -253,6 +346,7 @@ function start(world, sites, arData) {
   const { major, detail } = timelineData(timelineRaw, sites);
   const pins = createPins(app, world, sites);
   const popup = createPopup(app, world, pins);
+  pins.setCover(() => popup.rect);
   const ticker = createTicker(app, world);
   const travel = createTravel(app, world, ticker); // 行き来の名前は、真ん中の大きな年の下に添える
   const stage = createStage(app, world, pins, popup);

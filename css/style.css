@@ -1196,7 +1196,7 @@ body.is-intro .title-actions { opacity: 0; visibility: hidden; }
 
 /* ---------- 特別な場面（壇ノ浦・門司駅・戦時中の港） ---------- */
 /* 場面の間は、ピンと赤い矢印をしまう（地名は残す） */
-body.is-stage .map-pins, body.is-stage .arrow-layer { opacity: 0; visibility: hidden; transition: opacity 240ms ease, visibility 0s 240ms; }
+body.is-stage .map-pins, body.is-stage .arrow-layer, body.is-stage .chain-layer { opacity: 0; visibility: hidden; transition: opacity 240ms ease, visibility 0s 240ms; }
 /* 左下の札：年・名前・いま起きていること・解説への入口 */
 .stage-card {
   position: absolute; left: 12px; bottom: 12px; z-index: 3;
@@ -1270,16 +1270,44 @@ body.is-stage .map-pins, body.is-stage .arrow-layer { opacity: 0; visibility: hi
 .band-route { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
 .br-icon { width: 26px; height: 26px; margin-top: 1px; fill: var(--era-accent); stroke: var(--era-accent); stroke-width: 1.6; stroke-linecap: round; }
 .band-route .bc-year { font: 700 11px/1.4 var(--sans); letter-spacing: .1em; }
-.pin.is-spot { --head: 24px; --stem: 14px; }
-.pin.is-spot .pin-head, .popup-route .pin-head {
+.pin.is-spot, .pin.is-chain { --head: 24px; --stem: 14px; }
+.pin.is-spot .pin-head, .pin.is-chain .pin-head, .popup-route .pin-head {
   display: grid; place-items: center;
   background: var(--era-accent); border: 2px solid #0c0c0c;
   box-shadow: 0 0 0 1.5px rgba(242, 242, 242, .9), 0 2px 8px rgba(0, 0, 0, .6);
 }
-.pin.is-spot .pin-head::after, .popup-route .pin-head::after { display: none; }
+.pin.is-spot .pin-head::after, .pin.is-chain .pin-head::after, .popup-route .pin-head::after { display: none; }
 .pin-num { font: 700 12.5px/1 var(--sans); font-feature-settings: 'tnum'; letter-spacing: 0; color: #0c0c0c; }
-.pin.is-spot .pin-name { font-size: 13px; font-weight: 700; }
-.pin.is-spot.is-selected .pin-head { background: var(--strong); border-color: #0c0c0c; }
+.pin.is-spot .pin-name, .pin.is-chain .pin-name { font-size: 13px; font-weight: 700; }
+.pin.is-spot.is-selected .pin-head, .pin.is-chain.is-selected .pin-head { background: var(--strong); border-color: #0c0c0c; }
+/* 史跡の連なり（data/themes.json）：出している間、その史跡のピンを観光地と同じ番号の丸にして、番号の順に点線で結ぶ。
+   下の帯の札は、観光モデルルートのものをそのまま使う */
+.pin.is-chain .pin-stem { display: block; }
+.pin.is-chain .pin-year { color: var(--era-accent); }
+.chain-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; overflow: visible; opacity: 0; transition: opacity 240ms ease; }
+.chain-layer.is-on { opacity: 1; }
+.chain-layer path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: .1 9; }
+.chain-case { stroke: rgba(12, 12, 12, .8); stroke-width: 7; }
+.chain-line { stroke: var(--era-accent); stroke-width: 3.5; }
+/* 連なりの史跡の吹き出しと、特別な場面（壇ノ浦）の札の下の段：連なりの名前と番号、前後の史跡へ移るボタン。
+   番号の丸を吹き出しの外に出すと地図のピンと見分けられないので、観光地の左右のボタンとは別の形にしている */
+.chain-pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.popup .chain-pager { flex: 0 0 auto; margin: 0; padding: 6px 8px; }
+.chain-pager-name { flex: 1 1 auto; min-width: 0; margin: 0; text-align: center; font-size: 11.5px; line-height: 1.5; font-weight: 700; letter-spacing: .1em; color: var(--era-accent); }
+.chain-step { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: 5px; width: 52px; height: 36px; color: var(--muted); font-size: 15px; line-height: 1; }
+.chain-step::before { content: '‹'; }
+.chain-step.is-next { flex-direction: row-reverse; }
+.chain-step.is-next::before { content: '›'; }
+.chain-step:disabled { visibility: hidden; }
+.chain-step-n {
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--era-accent); border: 2px solid #0c0c0c; box-shadow: 0 0 0 1.5px rgba(242, 242, 242, .9);
+  font: 700 12.5px/1 var(--sans); font-feature-settings: 'tnum'; color: #0c0c0c;
+  transition: transform var(--t-hover);
+}
+.chain-step:hover { color: var(--strong); }
+.chain-step:hover .chain-step-n { transform: scale(1.12); }
+.chain-step:active .chain-step-n { transform: scale(.94); }
 /* 観光地の吹き出し：番号と名前、種類と行き方、紹介文、その場所の史跡への入口 */
 .popup.is-spot .popup-scroll { padding: 14px 12px 12px; }
 .spot-head { display: flex; align-items: center; gap: 12px; }
@@ -1346,6 +1374,7 @@ body.is-stage .map-pins, body.is-stage .arrow-layer { opacity: 0; visibility: hi
   .popup-route { top: auto; bottom: 4px; transform: none; }
   .popup-route.is-prev { left: 6px; }
   .popup-route.is-next { right: 6px; }
+  .chain-step { height: 44px; }
   .pin-ad-name { max-width: 7em; }
   .ar-note-box { max-width: min(220px, 70vw); padding: 8px 11px 9px; font-size: 13px; }
   .ar-caption b { font-size: 14px; }

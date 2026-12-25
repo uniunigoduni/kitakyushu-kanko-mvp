@@ -27,6 +27,7 @@ export function createBand(app, sites) {
   // hold：選んだ史跡。選んだあとに年が動いても（その史跡の年へ移る・特別な場面の年へ合わせる）、帯はそのカードから動かさない
   let hold = null, centerAnimation = null;
   let route = null; // 観光モデルルートの説明のカード（その時代の欄）
+  const themeCards = []; // 史跡の連なり（テーマ）の札
 
   const byEra = new Map(ERAS.map((e) => [e.id, []]));
   // どの時代にも出る史跡（巌流島）は bandEra の時代の欄に置く
@@ -56,6 +57,20 @@ export function createBand(app, sites) {
         route = { btn, era: e };
         prevT = Math.max(prevT + 1e-4, app.tNow);
         anchors.push({ t: prevT, el: li, at: 'center' });
+      }
+      // 連なり（テーマ）の 1 番の史跡の前に、その連なりの札。押すと 1 番を開いて、連なりの全部が見える所まで地図を引く。
+      // 年の位置は持たせない（年に合わせた帯の流れ方は変えない）
+      const theme = s.spot ? null : app.themeOf(s);
+      if (theme?.sites[0] === s) {
+        const total = theme.sites.length;
+        const btn = h('button', { class: 'band-card band-route', type: 'button', 'aria-label': `史跡の連なり「${theme.name}」。${historicalName(s)}から${historicalName(theme.sites[total - 1])}まで、番号の順にたどる${total}か所。押すと1番を開きます`, onclick: () => app.openTheme(theme) },
+          routeIcon(),
+          h('span', { class: 'bc-text' },
+            h('span', { class: 'bc-year', text: '史跡の連なり' }),
+            h('span', { class: 'bc-name', text: theme.name }),
+            h('span', { class: 'bc-meta', text: `番号の順にたどる${total}か所` })));
+        list.append(h('li', {}, btn));
+        themeCards.push({ theme, btn, era: e });
       }
       const thumb = s.pano && h('img', { class: 'bc-thumb', src: `assets/pano/${s.pano}_thumb.jpg`, alt: '', loading: 'lazy', decoding: 'async' });
       // 観光地のカードは、ピンと同じ番号・種類・行き方
@@ -159,7 +174,10 @@ export function createBand(app, sites) {
     eraEls.get(era.id)?.classList.add('is-now');
     for (const c of cards.values()) c.btn.classList.toggle('is-now', c.s.eras.includes(era.id));
     route?.btn.classList.toggle('is-now', route.era === era);
+    for (const c of themeCards) c.btn.classList.toggle('is-now', c.era === era);
   });
+  // 地図に出している連なりの札に、選んだ史跡のカードと同じ枠を付ける
+  app.on('chain', (chain) => { for (const c of themeCards) c.btn.classList.toggle('is-selected', c.theme === chain); });
   app.on('select', (s) => { for (const c of cards.values()) c.btn.classList.toggle('is-selected', c.s === s); });
   app.on('scene', (s) => { const c = cards.get(s.id); if (c?.thumb) c.thumb.src = `assets/pano/${s.pano}_thumb.jpg`; });
   app.on('deselect', (s) => {
