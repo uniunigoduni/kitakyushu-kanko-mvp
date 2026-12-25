@@ -292,6 +292,7 @@ export function createStage(app, world, pins, popup) {
     syncH();
     // ピンを押したボタンは隠れるので、札のボタンへフォーカスを移す
     if (map.contains(document.activeElement) || document.activeElement === document.body) read.focus({ preventScroll: true });
+    popup.rest();
     controls.smoothTime = rm ? 0 : 0.8;
     frame(!rm);
     // 人が地図にさわったら、動いている途中のカメラも止めて、地図を渡す（場面は続ける）。

@@ -137,11 +137,13 @@ function start(world, sites, arData, themesData) {
   // data/themes.json に書いた順に番号をふる。1つの史跡は1つの連なりにだけ入る（あとの連なりに重ねて書いてあっても入れない）。
   // 観光地・広告・ダミー・写真の枠のピンは入れない（ピンの丸に番号を入れられないので）
   const themeOfSite = new Map();
-  for (const t of themesData?.themes ?? []) {
+  // 形のおかしい連なり（sites が並びでないなど）は読み飛ばす。同じ史跡を2回書いてあったら、1回目だけ使う
+  for (const t of Array.isArray(themesData?.themes) ? themesData.themes : []) {
+    if (!Array.isArray(t?.sites)) continue;
     const theme = { id: t.id, name: t.name, sites: [] };
-    for (const id of t.sites ?? []) {
+    for (const id of t.sites) {
       const s = app.byId.get(id);
-      if (s && !s.dummy && !s.ad && !s.spot && !s.scenes && s.eras.length && !themeOfSite.has(s)) theme.sites.push(s);
+      if (s && !s.dummy && !s.ad && !s.spot && !s.scenes && s.eras.length && !themeOfSite.has(s) && !theme.sites.includes(s)) theme.sites.push(s);
     }
     if (!theme.name || theme.sites.length < 2) continue;
     for (const s of theme.sites) themeOfSite.set(s, theme);
@@ -237,10 +239,10 @@ function start(world, sites, arData, themesData) {
     heading = app.byId.get(id) ?? null;
     try { return await pick(id, opts); } finally { if (mine === hops) { heading = null; syncChain(); } }
   }
-  // 連なりを前後にたどるとき、行き先のピンが地図の窓の中ほどに見えていれば、視点を動かさない
+  // 連なりを前後にたどるとき、行き先のピンが地図の窓の中ほどに見えていれば、視点を動かさない（view は、いまの動きが着く先の視点）
   const _v = {};
-  function inView(s) {
-    world.project(pins.position(s.id), _v);
+  function inView(s, view) {
+    world.projectAt(view, pins.position(s.id), _v);
     const { W, H } = world.size;
     return _v.visible && _v.x > W * 0.14 && _v.x < W * 0.86 && _v.y > H * 0.2 && _v.y < H * 0.84;
   }
@@ -313,6 +315,7 @@ function start(world, sites, arData, themesData) {
       if (!(await animateT(s.ad ? T_NOW : t))) return;
     }
     app.selected = s;
+    if (heading === s) heading = null; // 選んだら行き先ではない（場面を読み込んでいる間に閉じたら、連なりも消す）
     app.emit('select', s);
     if (from === 'travel') pins.pop(s.id);
     // 特別な場面のある史跡は、場面がカメラを動かす（読み込めなかったときは、いつもの吹き出し）
@@ -323,12 +326,14 @@ function start(world, sites, arData, themesData) {
     // 連なりの札から開いたときは、連なりの全部が見える所まで引く。
     // 前後にたどるときも、全体が見える寄り方のままなら、次の史跡の吹き出しに合わせて全体を収め直す（人が寄っていたら、下の決め方でその寄り方のまま移る）
     const chain = theme ?? (from === 'chain' ? app.themeOf(s) : null);
-    const c = chain && chainView(chain, s, left);
-    if (c && (theme || (left?.distance ?? world.controls.distance) > c.view.distance * 0.75)) { showChain(c); return; }
+    // カメラが動いている途中で押されることもあるので、いまの動きが着く先の視点で決める
+    const now = left ?? stage.snapshot();
+    const c = chain && chainView(chain, s, now);
+    if (c && (theme || now.distance > c.view.distance * 0.75)) { showChain(c); return; }
     // 地図の上で押したとき（さかのぼってきたときも）は、吹き出しが収まらない場合だけ視点を動かす。
     // 連なりを前後にたどるときも、行き先のピンが窓の中ほどに見えていれば動かさない
-    const stay = from === 'map' || from === 'travel' || (from === 'chain' && inView(s));
-    if (left || !stay || popup.cramped) world.view(viewFor(s, dist, left));
+    const stay = from === 'map' || from === 'travel' || (from === 'chain' && inView(s, now));
+    if (left || !stay || popup.cramped) world.view(viewFor(s, dist, from === 'chain' ? now : left));
   }
   // 一押しの史跡の吹き出しから、年を数えながら現代へ戻る。戻ったら、いまの場所のピンを弾ませる
   async function backToNow(s) {

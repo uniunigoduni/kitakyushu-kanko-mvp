@@ -263,6 +263,7 @@ export function createPopup(app, world, pins) {
     el.classList.toggle('is-docked', dock);
     fill(s);
     el.hidden = false;
+    el.inert = false;
     el.classList.remove('is-open', 'is-away');
     side = '';
     if (dock) { el.style.transform = ''; delete el.dataset.side; }
@@ -301,6 +302,8 @@ export function createPopup(app, world, pins) {
 
   return {
     open, hide, reach, settle,
+    // 特別な場面の間、前の史跡の吹き出しが（見えないまま）残っていても、Tab で入れず、読み上げにも出ないようにする。次に開くと戻る
+    rest() { el.inert = true; },
     get site() { return cur; },
     // 視点が着いたときに出しておきたい側と、上下のずらし方、縮めた高さ（着くまでは、収まらなくてもその側に出す）
     prefer(sd, sl = null, tr = 0) { setWant(dock ? '' : sd); slide = dock ? null : sl; trim = dock ? 0 : tr; last.x = NaN; place(); },

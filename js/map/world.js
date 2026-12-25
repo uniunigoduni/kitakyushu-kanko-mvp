@@ -233,6 +233,12 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     return out;
   }
   const project = (v, out) => projectWith(camera, v, out);
+  // カメラを視点 view に置いたとしたら、v が窓のどこに映るか
+  function projectAt({ target, distance, polar, azimuth }, v, out) {
+    probe.copy(camera);
+    placeCamera(probe, new THREE.Vector3(...target), polar, azimuth, distance);
+    return projectWith(probe, v, out);
+  }
   // 画面上の点から地面（高さ y）へ
   const _ray = new THREE.Vector3();
   function toGroundWith(cam, sx, sy, y = 0, out = new THREE.Vector3()) {
@@ -812,7 +818,7 @@ export async function createWorld(container, geo, { roads: roadData = null, buil
     get year() { return year; }, get size() { return { W, H }; },
     get home() { return home; }, get quality() { return quality; }, get safe() { return { ...safe }; },
     setYear, settleCoast, setNight, setFx, setSafeArea, focusShadow, setRoads,
-    project, toGround, at, view, frame, goHome, zoom, canZoom, wake, pause,
+    project, projectAt, toGround, at, view, frame, goHome, zoom, canZoom, wake, pause,
     glow, precompile, setHole, setLight, get fx() { return { ...fx }; },
     onUser(f) { userHooks.add(f); return () => userHooks.delete(f); }, userBusy, hold,
     onFrame(f) { hooks.add(f); return () => hooks.delete(f); },

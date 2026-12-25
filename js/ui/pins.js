@@ -646,7 +646,8 @@ export function createPins(app, world, sites) {
       if (app.era) turn(p, app.era);
       // 連なりから外れて消えていくピンは、消えきるまで番号の丸のままにする
       if (n || p.on) setLink(p, n);
-      else p.linkTimer = setTimeout(() => setLink(p, 0), 220);
+      // 消えきる前にまた出てくることもあるので、姿を戻したら名前の幅を測り直す
+      else p.linkTimer = setTimeout(() => { setLink(p, 0); needMeasure = true; dirty = true; world.wake(); }, 220);
     }
     setChainLine(c);
     needMeasure = true;
